@@ -157,7 +157,8 @@ pj-5/
 │   ├── _template.py        各自の実装の雛形
 │   ├── _smoke.py           GPU で動くか確かめるテスト用モデル（2段の1次元CNN）
 │   ├── gru.py              双方向 GRU（GRUScorer）
-│   └── transformer.py      Transformer Encoder（学習・EI）
+│   ├── transformer.py      Transformer Encoder の本体（encode / head、設定 BASE と make。学習・EI）
+│   └── transformer_{visual,audio,text}.py  モダリティごとの設定（CFG）だけ（3つ。EI）
 ├── evaluation/
 │   └── highlight_eval.py   評価・比較・統合・切り抜き区間・グラフ（評価・統合担当）
 ├── tools/
@@ -171,7 +172,8 @@ pj-5/
 │   ├── make_questions.py   人手評価の問題ファイル（questions_{set_id}.json）を作る
 │   └── analyze_modalities.py モダリティごとの得意な形と、モダリティ間の相関を調べる
 ├── ei_tools/               EI の個人用ツール（チームのリポジトリには入れない）
-│   └── plot_seed_mean.py   demo_mosu.py の結果を3シード平均にし、モダリティごとに正解と3システムを1枚に重ねる（7.3）
+│   ├── plot_seed_mean.py   demo_mosu.py の結果を3シード平均にし、モダリティごとに正解と3システムを1枚に重ねる（7.3）
+│   └── check_transformer.py transformer.py の②③の変更で予測が変わっていないかを一度だけ確かめる（7.2）
 ├── outcome/                学習結果の比較表（compare_*.csv、summary_*.csv。8章）
 ├── powerpoint/             中間発表のスライドとテンプレート
 ├── docs/
@@ -200,7 +202,7 @@ pj-5/
 | `train.py` の `val_error`      | 学習を止める判断用の値（仮：正規化後の二乗誤差）          | 仮（評価の指標は `highlight_eval.py` にできたが、ここはまだ差し替えていない） | 評価・統合担当（差し替えるときは全員に相談）             |
 | `systems/_template.py`         | 雛形                                                      | —                                                       | 変更しない（コピーして使う）                             |
 | `systems/_smoke.py`            | GPU 動作確認用のテストモデル                              | 動作する                                                | 変更しない                                               |
-| `systems/{名前}.py`            | 各自のモデルと学習                                        | `gru.py`・`transformer.py` はチームのリポジトリに入っている。1次元CNN は未push | その人だけ                                               |
+| `systems/{名前}.py`            | 各自のモデルと学習                                        | `gru.py`・`transformer.py`（旧版）はチームのリポジトリに入っている。encode / head にした `transformer.py` と `transformer_{visual,audio,text}.py` は自分のリポジトリ（fad250b）だけで、チームには未push。1次元CNN は未push | その人だけ                                               |
 | `evaluation/highlight_eval.py` | 正解CSV作成・評価・比較・統合・切り抜き区間・グラフ       | 動作する                                                | 評価・統合担当                                           |
 | `features/extract_features.py` | `extract_visual / extract_audio / extract_text`           | 未実装                                                  | 担当未定（MoSu 以外の動画を使うときに必要）              |
 | `highlight/predict.py`         | `load_model / predict_scores`                             | 未実装                                                  | ファインチューニング担当（学習側は commit しない）       |
@@ -292,8 +294,21 @@ def train_one_epoch(model, data, opt, args, dev, rng):
 | 損失                                           | `((P - Y) ** 2)[M].mean()`（有効な秒だけの平均二乗誤差） | チームで MSE に統一。`val_error` と同じ考え方（`_smoke.py` と同じ書き方）                |
 | 勾配クリッピング                               | `clip_grad_norm_(..., 1.0)`                             | 学習率を変えずに、学習が暴れるのを防ぐ                                                   |
 
-- 値はファイルの先頭の定数（`D_MODEL` `N_HEAD` `N_LAYERS` `D_FF` `DROPOUT` `CLIP`）で変えられる
-- **GPU メモリが足りないとき**：まず `--batch_size` を下げる → それでも足りなければ `N_LAYERS` や `D_MODEL` を下げる（`N_HEAD` は `D_MODEL` を割り切れる数にする）
+| encode / head                                  | `encode(X, M)` →（バッチ, 秒数, 128）、`head` = `nn.Linear(128, 1)` | ファインチューニングへの渡し方の決まり（1.2）。`forward` は `head(encode(X, M))` をそのまま返す |
+
+- 上の表は `SYSTEM=transformer`（本体だけ＝改善前の基準）の設定。パラメータ数は 363777
+- 変えてよい設定は、ファイルの先頭の辞書 `BASE` にまとめてある（2026-12-04 から。transformer.md 1.3）
+
+  | 設定 | 既定 | 意味 |
+  | ---- | ---- | ---- |
+  | `n_layers` | 2 | Encoder の層の数 |
+  | `dropout` | 0.1 | dropout の割合 |
+  | `in_norm` | False | True：入力を √128 倍する代わりに LayerNorm で大きさをそろえる（8.5.4 の 1） |
+  | `conv` | False | True：前後1秒を混ぜる畳み込みを足す（8.5.4 の 5） |
+
+- モダリティごとの設定は `systems/transformer_{visual,audio,text}.py` の `CFG` に書く（今はどれも `CFG = {}`＝本体と同じ）。本体の `BASE` は書き替えない
+- `D_MODEL`（128。encode の出力の決まり）・`N_HEAD`・`D_FF`・`CLIP` はファイルの先頭の定数のまま
+- **GPU メモリが足りないとき**：まず `--batch_size` を下げる → それでも足りなければ、そのモダリティの `CFG` で `n_layers` を下げる（`D_MODEL` は128の決まりなので下げない）
 
 **損失の工夫**（`train_one_epoch` の中だけで変えられる）
 
@@ -437,20 +452,24 @@ main                      いつでも動く状態。直接 push しない
 
 ### 7.1 やることの一覧
 
-1. **encode / head の形にする**：`systems/transformer.py` を、1.2「渡し方の決まり」の形に直す（7.2）
-2. **人手評価用の動画を外してデータを作り直す**：`prepare_mosu.py` に `--exclude_list ja_holdout.txt` を付ける（7.6）
-3. **学習し直す**：Transformer を 3モダリティ × シード 0・1・2（7.8 のループを `for s in transformer` にする）。encode / head にしたことで、8章の結果より大きく下がっていないか確かめる
-4. **モダリティごとに改善する**（8.5.4 の改善点を、1回に1つずつ試す。モダリティごとに設定が違ってよい。設定は `systems/transformer_{visual,audio,text}.py` に分ける。transformer.md 1.3・2.6）
-   - どのモダリティを Transformer が担当するかは GRU 担当と決める（5章）。決まるまでは3つとも試す
+詳しい手順は transformer.md の「2. これから行うこと」。ここでは全体の流れと状態だけを書く。
 
-   | モダリティ | Transformer の今の ρ（cod / game） | 参考：GRU | まず試すこと                                                                     |
-   | ---------- | ---------------------------------- | --------- | -------------------------------------------------------------------------------- |
-   | 映像       | 0.139 / 0.176                      | 0.406 / 0.383 | 入力の大きさをそろえる（8.5.4 の 1）                                             |
-   | 音声       | 0.121 / 0.217                      | 0.392 / 0.360 | 一番弱い。8.5.4 の 1 と過学習対策（3）。`best_epoch` が早すぎないか見る          |
-   | 字幕       | 0.369 / 0.307                      | 0.424 / 0.361 | 一番 GRU に近い。字幕のない秒が多い（9.10）ので、近くの秒の変化を拾う工夫（8.5.4 の 5） |
+1. **encode / head の形にする**（②）：**済**（2026-12-04、自分のリポジトリの fad250b）。サーバで `ei_tools/check_transformer.py` を流して確かめるのはまだ（7.2）
+2. **モダリティごとにファイルを分ける**（③）：**済**（同上）。`systems/transformer_{visual,audio,text}.py`。中身は今は `CFG = {}`（本体と同じ）
+3. **担当するモダリティを決める**：GRU 担当と相談（5章）。決まるまでは3つとも試す
+4. **人手評価用の動画を外してデータを作り直す**：`prepare_mosu.py` に `--exclude_list ja_holdout.txt --out data_nojp` を付ける（7.6）
+5. **改善前の基準を学習する**：`CFG = {}` のまま、`SYSTEM=transformer_{m}` で 3モダリティ × シード 0・1・2（`DATA=data_nojp,OUT=runs_nojp`。7.8）。8章の結果より大きく下がっていないか確かめる
+6. **モダリティごとに改善する**（①、まだ）：8.5.4 の改善点を、そのモダリティのファイルの `CFG` で1回に1つずつ試す。試すごとに `OUT=` を分ける（transformer.md 2.6）
 
-5. **比べる**：`compare` の表（val 全体）と比較グラフ（7.3）で、改善前と改善後の Transformer を比べる。GRU などほかのモデルの結果は、それぞれの担当から受け取って並べる
-6. **渡す**：`git pull upstream main` → 使った `systems/` のファイルを push → ファインチューニング担当に、担当モダリティごとに次の4つを渡す（1.2、transformer.md 2.8）
+   | モダリティ | Transformer の今の ρ（cod / game） | 参考：GRU | 1回目に試す `CFG` | 2回目以降 |
+   | ---------- | ---------------------------------- | --------- | ----------------- | --------- |
+   | 映像       | 0.139 / 0.176                      | 0.406 / 0.383 | `{"in_norm": True}`（入力の大きさをそろえる。8.5.4 の 1） | だめなら `{"dropout": 0.3}` |
+   | 音声       | 0.121 / 0.217                      | 0.392 / 0.360 | `{"in_norm": True}` | 過学習なら `dropout: 0.3` か `n_layers: 1` を足す（8.5.4 の 3） |
+   | 字幕       | 0.369 / 0.307                      | 0.424 / 0.361 | `{"conv": True}`（字幕のない秒が多い（9.10）ので近くの秒を混ぜる。8.5.4 の 5） | `{"conv": True, "in_norm": True}` |
+
+7. **比べる**：`compare` の表（val 全体）と比較グラフ（7.3）で、改善前（`CFG = {}`）と改善後を比べる。結果は transformer.md 2.6 の「試した結果」の表に書く。GRU などほかのモデルの結果は、それぞれの担当から受け取って並べる
+8. **commit・push**：一番良かった `CFG` を各ファイルに残して push する。**`best.pt` を学習したときの `CFG` と、GitHub に入れる `CFG` を必ず一致させる**（FT 側は GitHub のファイルでモデルを作ってから `best.pt` を読むため）
+9. **渡す**：`git pull upstream main` → 使った `systems/` のファイルを push → ファインチューニング担当に、担当モダリティごとに次の4つを渡す（1.2、transformer.md 2.8）
    - ②のフォルダの場所（例：`runs_nojp/transformer_text_text_seed1`。中の `best.pt` と `summary.json` をそのまま読んでもらう）
    - システム名（`summary.json` に入っているもの。例：`transformer_text`）
    - そのときの `systems/` のコミットID
@@ -458,18 +477,22 @@ main                      いつでも動く状態。直接 push しない
 
 **決まったこと・残っていること**
 
-- 「モダリティごとの特化」は、学習の2人でモデルごとの担当モダリティを決める形（5章、2026-12-04）。担当の割り振りはまだ。決まったら 4 の表は担当のモダリティだけにする
+- 「モダリティごとの特化」は、学習の2人でモデルごとの担当モダリティを決める形（5章、2026-12-04）。担当の割り振りはまだ。決まったら 6 の表は担当のモダリティだけにする
 - `ja_holdout.txt` はまだリポジトリにない。チームで同じものを使い、学習側が commit してよいことになった（9.18）。作る人は確認する
 - `--exclude_list` は `train.py` ではなく `tools/prepare_mosu.py` のオプション（回答の「--excludelist」はこれのこと）
 
 ### 7.2 encode / head の形にする
 
-**transformer.py**：今の `forward` の中身を `encode` に移す。最後の `self.norm` まで `encode` に入れると、出力が（バッチ, 秒数, 128）になる。`head` は今の `nn.Linear(D_MODEL, 1)` のままでよい（`D_MODEL = 128`）。
+**transformer.py**（**済**。2026-12-04、fad250b）：`forward` の中身を `encode` に移した。最後の `self.norm` まで `encode` に入れたので、出力は（バッチ, 秒数, 128）。`head` は今までどおり `nn.Linear(D_MODEL, 1)`（`D_MODEL = 128`）。
 
 ```python
 def encode(self, X, M):
     # X:（バッチ, 秒数, 768）  M:（バッチ, 秒数） 本物の秒が True
-    h = self.inp(X) * math.sqrt(D_MODEL) + positional_encoding(X.shape[1], D_MODEL, X.device)
+    h = self.inp(X)
+    h = self.in_norm(h) if self.in_norm is not None else h * math.sqrt(D_MODEL)  # in_norm は CFG で切り替え
+    h = h + positional_encoding(X.shape[1], D_MODEL, X.device)
+    if self.conv is not None:                    # conv も CFG で切り替え（既定はなし）
+        ...（詰め物を0にして、前後1秒を混ぜて足す）
     h = self.encoder(self.drop(h), src_key_padding_mask=~M)
     return self.norm(h)                            # （バッチ, 秒数, 128）
 
@@ -477,8 +500,19 @@ def forward(self, X, M):
     return self.head(self.encode(X, M)).squeeze(-1)  # head の値をそのまま返す（sigmoid なし）
 ```
 
-- 8.5.4 の改善（入力の大きさをそろえるなど）は `encode` の中で行う。`head` は変えない
+- 既定（`CFG = {}`）では `in_norm`・`conv` の層を作らないので、層の名前も出力も変更前と同じ。今の `best.pt` もそのまま読める（はず）
+- 8.5.4 の改善（入力の大きさをそろえるなど）は `encode` の中で行い、モダリティごとのファイルの `CFG` で切り替える。`head` は変えない
 - 8.5.4 の 4（出力を sigmoid で0〜1にする）は、決まりで `head` の後ろに関数を入れないので**使わない**
+
+**確かめ方**（まだ）：サーバの `~/pj-5` で `python ei_tools/check_transformer.py` を1回流し、最後に「すべて OK」と出ればよい（GPU はいらない）。個人用のスクリプトで、チームのリポジトリには入れない。確かめる内容と使い方は transformer.md 1.4
+
+1. 変更前（cfdc6ab）と同じ重みで出力が一致する
+2. `encode` の出力が（バッチ, 秒数, 128）、`head` が `Linear(128, 1)`
+3. パラメータ数が 363777
+4. `transformer_text` を `--modality visual` で学習しようとすると止まる
+5. `CFG` を変えても動き、知らない設定名では止まる
+
+**元に戻す方法**：push 前なら `git restore --source=cfdc6ab systems/transformer.py` と新しい3ファイルの削除、push 後なら `git revert <コミットID>`（transformer.md 1.6）
 
 **gru.py**（GRU 担当が直す。参考として書いておく）：双方向で隠れ64 × 2 = 128 なので、`encode` の出力はもう128次元になっている。`forward` の最後の `torch.sigmoid` を外し、GRU の部分を `encode` にまとめる。
 
@@ -634,11 +668,11 @@ cd ~/pj-5
 git pull                     # 自分のリポジトリ（tomei0809）の最新
 git pull upstream main       # 本家（tkg-tus）の最新も取り込む
 uv sync --locked             # uv.lock が変わっていたときのため（変わっていなければすぐ終わる）
-ls systems                   # transformer.py・gru.py・_smoke.py があるか
+ls systems                   # transformer.py・transformer_{visual,audio,text}.py・gru.py・_smoke.py があるか
 ```
 
 - コードを直して試すとき：①で push → ②で `git pull`
-- push せずに試すだけなら、①で `scp systems/transformer.py s<学籍番号>@<サーバのアドレス>:~/pj-5/systems/`
+- push せずに試すだけなら、①で `scp systems/transformer*.py s<学籍番号>@<サーバのアドレス>:~/pj-5/systems/`（①の改善で `CFG` を書き替えたときは、そのモダリティのファイルだけ送ればよい）
 - main に入れる前に見てもらいたいときは、ブランチ（`git switch -c feature/ei-transformer`）で push して PR を作る（4.3）
 
 ### 7.6 データを用意する（②で）
@@ -661,11 +695,15 @@ python tools/prepare_mosu.py --modality text   --n_train 200 --n_val 50 --remote
 - **学習し直すときは、人手評価用の動画を外す**（1.2「渡し方の決まり」）。3モダリティとも同じ `--exclude_list` を付ける
 
   ```bash
-  python tools/prepare_mosu.py --modality visual --n_train 200 --n_val 50 --remote --exclude_list ja_holdout.txt
+  for m in visual audio text; do
+    python tools/prepare_mosu.py --modality $m --n_train 200 --n_val 50 --remote \
+      --exclude_list ja_holdout.txt --out data_nojp
+  done
   ```
 
   - 「`ja_holdout.txt` の N本は使わない」と表示されれば外れている
-  - 前のデータと混ざらないように、出力先（`data_mosu/`）を消してから作るか、別のフォルダにする
+  - 前のデータと混ざらないように、別のフォルダ（`data_nojp/`）に作る。学習のときは `DATA=data_nojp,OUT=runs_nojp`（7.8）
+  - `--n_train` などは、8章（cod / game）と同じ値にそろえる（上は例）
 
 **確かめる**
 
@@ -709,6 +747,15 @@ gpu: NVIDIA A100 80GB PCIe MIG 1g.10gb
 
 - 結果は `runs_test/{システム}_visual_seed0/`。本番の結果とは別のフォルダ
 - 3エポックだけなので、ここでの誤差の値は気にしない
+- モダリティ別ファイルを試すときは、`SYSTEM` と `MODALITY` をそろえる（`gpu_test.sbatch` の既定は visual なので、text なら `MODALITY=text` を足す）
+
+  ```bash
+  sbatch -J gpu_test_transformer_text -p a100_1g --gres=gpu:1g.10gb:1 --qos=low \
+    --export=ALL,SYSTEM=transformer_text,MODALITY=text jobs/gpu_test.sbatch
+  ```
+
+  - `CFG = {}` のうちは、パラメータ数は本体と同じ 363777（`in_norm`・`conv` を入れると増える）
+  - `MODALITY` がファイルと違うと「このシステムは text 用です」と出て止まる
 - 失敗したら `tail -n 30 logs/gpu_test_<システム>-<ジョブID>.out` でエラーを見る（7.10）
 
 ### 7.8 本番（3システム × 3モダリティ × シード 0・1・2）
@@ -734,7 +781,8 @@ ls runs_mosu                                          # 全部終われば 27 �
 
 | SYSTEM= | 中身 |
 | --- | --- |
-| `transformer` | Transformer Encoder（自分の担当） |
+| `transformer` | Transformer Encoder（自分の担当）。改善前の基準（どのモダリティでも使える） |
+| `transformer_visual`・`transformer_audio`・`transformer_text` | モダリティごとの設定（`CFG`）の Transformer。`MODALITY=` をファイルと同じにする（違うと止まる） |
 | `gru` | 双方向 GRU |
 | `_smoke` | 2段の1次元CNN（テスト用。8章で「CNN」として比べたもの。ちゃんとした1次元CNN（3.1）は未push） |
 
@@ -742,6 +790,17 @@ ls runs_mosu                                          # 全部終われば 27 �
 - **1人が同時に入れておけるジョブは8個まで**（`QOSMaxSubmitJobPerUserLimit`）。9つ目（ループの最後の transformer × text）は失敗するので、`squeue` が8行より少なくなってから、それだけを投入する：
   `sbatch -J train_transformer_text -p a100_3g --gres=gpu:3g.40gb:1 --export=ALL,SYSTEM=transformer,MODALITY=text,DATA=data_mosu,OUT=runs_mosu jobs/train.sbatch`
 - 1つのシステムだけやり直すときは、`for s in transformer; do` のように1つだけにする
+- **ファインチューニングに渡す Transformer の学習**（`ja_holdout.txt` を外したデータ、モダリティ別ファイル）は、システム名がモダリティごとに違うので次のように投入する（3ジョブ）
+
+  ```bash
+  for m in visual audio text; do
+    sbatch -J train_transformer_${m} -p a100_3g --gres=gpu:3g.40gb:1 \
+      --export=ALL,SYSTEM=transformer_${m},MODALITY=${m},DATA=data_nojp,OUT=runs_nojp jobs/train.sbatch
+  done
+  ```
+
+  - 結果は `runs_nojp/transformer_{m}_{m}_seed{0,1,2}/`（モダリティが2回並ぶが、見た目だけの問題）
+  - ①の改善を試すときは、試すごとに `OUT=runs_try_<名前>` のように分ける（transformer.md 2.6）
 - 学習率・エポック・シードは、`train.sbatch` と `train.py` の既定値がチームのルール（1.4）どおり。`--lr` や `--max_epochs` は付けない
 - 学習時間を比べるので、パーティションは全員 `a100_3g` にそろえる
 - `--qos` は所属で違う（サーバ利用ガイド 2.2）。投入でエラーが出たら `-p a100_3g` の後ろに `--qos=low` を足す
@@ -775,7 +834,7 @@ python evaluation/highlight_eval.py evaluate --truth <正解CSV> \
 
 - Spearman ρ・MAE・top10_overlap が表示される（正解CSVと動画・秒数が完全に一致している必要がある）
 - 提出：`pred_val.csv`（1システムにつき 3モダリティ × 3シード＝9個）を評価・統合担当に渡す（`compare` で並べて比べてもらう）。どのコミットで学習したか（`git log --oneline -1`）も伝える
-- ファインチューニング担当へ：`ja_holdout.txt` を外したデータで学習した結果から、モダリティごとに「フォルダの場所・システム名・`systems/` のコミットID・確認用の ρ（3シード平均と選んだシード）」を渡す（7.1 の 6）。ρ は `compare` の表から、3シードの平均と、渡すシード（`best.pt`）の値を書く
+- ファインチューニング担当へ：`ja_holdout.txt` を外したデータで学習した結果から、モダリティごとに「フォルダの場所・システム名・`systems/` のコミットID・確認用の ρ（3シード平均と選んだシード）」を渡す（7.1 の 9、transformer.md 2.8）。ρ は `compare` の表から、3シードの平均と、渡すシード（`best.pt`）の値を書く
 - 結果（`runs_mosu/`）は Git に入らない（`.gitignore`）。チームの結果を見たいときは 9.16
 - `demo_mosu.py` に `--out demo_out/<名前>` を付けて保存先を分けて27個作ると、7.3 の手順でシステムを重ねたグラフにできる。どのコミットで学習したかは10章にも書く
 
@@ -790,7 +849,9 @@ python evaluation/highlight_eval.py evaluate --truth <正解CSV> \
 | `時間軸が不一致` と出る（評価） | 正解CSVと予測の動画・秒数が合っていない。同じ val の動画で作ったか確認 |
 | ずっと `PD` | GPU が混んでいる。待つ |
 | `srun` のあとすぐ入力に戻った | 正常。もう③に入っている（7.4） |
-| `CUDA out of memory` | `transformer.py` の `N_LAYERS` や `D_MODEL` を下げる（`--batch_size` は今の sbatch からは渡せない） |
+| `CUDA out of memory` | そのモダリティのファイルの `CFG` で `n_layers` を下げる（`D_MODEL` は128の決まりなので下げない。`--batch_size` は今の sbatch からは渡せない） |
+| `このシステムは 〇〇 用です` と出て止まる | `SYSTEM=transformer_〇〇` と `MODALITY=` が合っていない。同じモダリティにそろえる |
+| `知らない設定です` と出て止まる | `CFG` の設定名の打ちまちがい。使えるのは `n_layers`・`dropout`・`in_norm`・`conv`（3.2） |
 | `Killed` | メインメモリ不足。`--n_train` を減らす |
 | 投入で `qos` や `partition` のエラー | `--qos=low` を足す。所属の `--qos` はサーバ利用ガイド 2.2 |
 | `QOSMaxSubmitJobPerUserLimit`（job submit limit） | 同時に入れておけるジョブ数（8個）の上限。投入済みのジョブはそのまま動く。`squeue` で空きができてから、失敗した分だけ投入する（全部やり直さない） |
@@ -1039,6 +1100,14 @@ nn.utils.clip_grad_norm_(model.parameters(), CLIP)    # 勾配クリッピング
 
 #### 8.5.4 改善点（優先度の高い順）
 
+※ 2026-12-04 から、1・3・5 は `transformer.py` を書き替えずに、モダリティごとのファイルの `CFG` で切り替えられる（3.2、transformer.md 2.6）。下のコードは仕組みの説明として残す。
+
+| 改善点 | `CFG` での指定 |
+| ------ | -------------- |
+| 1. 入力の大きさをそろえる | `{"in_norm": True}` |
+| 3. 過学習を抑える | `{"dropout": 0.3}` または `{"n_layers": 1}`（`D_MODEL` は128の決まりなので下げない） |
+| 5. 近くの秒の変化も拾う（CNN + Transformer） | `{"conv": True}` |
+
 **1. 入力の大きさをそろえる**（いちばん怪しい）
 
 - 今は射影したあと約11倍にしている。そのため、位置エンコーディング（−1〜1）が相対的に小さくなり、「何秒目か」の情報が埋もれている可能性がある。値が大きすぎると、学習も暴れやすい。
@@ -1064,7 +1133,7 @@ h = self.in_norm(self.inp(X)) + positional_encoding(X.shape[1], D_MODEL, X.devic
 
 - `DROPOUT = 0.2`〜`0.3` に上げる。
 - 入力の直後の Dropout を強くする（特徴量の一部を隠しても当てられるように学習させる）。
-- モデルを小さくする：`N_LAYERS = 1`、または `D_MODEL = 64`。そのとき `N_HEAD` は `D_MODEL` を割り切れる数（2 か 4）にする。
+- モデルを小さくする：層の数を1にする（`CFG` の `n_layers: 1`）。`D_MODEL` は encode の出力を128次元にする決まり（1.2）があるので、64 には下げない。
 
 **4. 出力を0〜1にする**（※ 2026-11-26 の「渡し方の決まり」（1.2）で `head` の後ろに関数を入れないことになったので、**今は使わない**）
 
@@ -1093,10 +1162,11 @@ return torch.sigmoid(self.head(self.norm(h)).squeeze(-1))   # GRU と同じ
 
 #### 8.5.5 試し方
 
-- **1回に1つだけ変える**。同時に変えると、何が効いたのかわからなくなる。
-- まず小さい **cod の visual・audio**（シード0）で試す。良くなったら、game と3シードで確かめる。
-- 比べるもの：`highlight_eval.py compare` の Spearman ρ、シード間のばらつき、best_epoch。
-- 採用したら、3.2 の設定表と10章の記録履歴を更新する。
+- **1回に1つだけ変える**。同時に変えると、何が効いたのかわからなくなる。変えるのはそのモダリティのファイルの `CFG` だけ。
+- まず `ja_holdout.txt` を外したデータ（`data_nojp`）で、`CFG = {}` の基準を学習しておく（7.1 の 5）。
+- 試すごとに `OUT=` を分け、シード0の結果を先に見る。良くなったら3シードで確かめる。
+- 比べるもの：`highlight_eval.py compare` の Spearman ρ、シード間のばらつき、best_epoch。比べ方のコマンドは transformer.md 2.6。
+- 結果は transformer.md 2.6 の「試した結果」の表に書く。採用したら、その `CFG` を commit し、10章の記録履歴を更新する。
 
 ---
 
@@ -1403,3 +1473,4 @@ squeue -u "$USER"                    # 今動いている自分のジョブ
 | 2026-11-18 | チーム     | tkg-tus main（5726391） | `tools/find_ja_videos.py`（新規） | ゲーム（cluster_id 1）の動画から、タイトルが日本語のものを探して集計（YouTube の oEmbed でタイトルを取得） | `git pull` |
 | 2026-11-19 | チーム     | tkg-tus main（3fc8848） | `tools/genre_candidates.py`・`tools/make_questions.py`・`tools/analyze_modalities.py`（新規）、`tools/prepare_mosu.py` | 人手評価のジャンル候補、人手評価の問題ファイル（questions_*.json）、モダリティごとの分析を追加。`prepare_mosu.py` に `--exclude_list`（人手評価用の動画を学習に使わない）を追加 | `git pull`（今までの `prepare_mosu.py` の使い方は変わらない） |
 | 2026-11-19 | チーム     | tkg-tus main（21b2229） | `human_eval.html`（新規） | 人手評価の回答ページ（問題ファイルを読み込み、3つの候補に順位を付け、CSV で保存） | `git pull` |
+| 2026-12-04 | 学習（EI） | main（fad250b、チームには未push） | `systems/transformer.py`、`systems/transformer_visual.py`・`transformer_audio.py`・`transformer_text.py`（新規） | Transformer を `encode`（→（バッチ, 秒数, 128））と `head`（`Linear(128, 1)`）に分けた。設定を `BASE` にまとめ、モダリティごとのファイルの `CFG` で `n_layers`・`dropout`・`in_norm`・`conv` を切り替えられるようにした。ファイルと違う `--modality` だと止まる | なし（`SYSTEM=transformer` は今までと同じモデル・同じ出力）。モダリティ別に学習するときは `SYSTEM=transformer_{m},MODALITY={m}` |

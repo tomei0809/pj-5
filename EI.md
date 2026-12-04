@@ -71,6 +71,14 @@ runs/{system}_{modality}_seed{n}/   best.pt, pred_val.csv, summary.json
   - `ja_holdout.txt` は MoSu の配布物ではない。人手評価の問題に使う MoSu の動画（主に MoSu の train にある日本語のゲーム動画）の video_id を、チームが1行に1つ書いたリスト（9.18）
 - 理由：ファインチューニングでは `encode` をそのまま使い、人手評価の票で `head` だけを調整する。`head` の形がそろっていれば、どのモデルでも同じ方法で調整できる
 
+**ファインチューニング担当からの回答で決まったこと（2026-12-04）**（詳しくは transformer.md 1.1・2.8）
+
+- どのモデルがどのモダリティを担当するかは、学習の2人（EI と GRU 担当）で決める。モダリティごとに違うモデルが混ざっていてよい
+- 最終的に使うモデルは、`ja_holdout.txt` を `prepare_mosu.py --exclude_list` で外したデータで学習したもの
+- ファイル名は `{モデル名}_{モダリティ}.py`（例：`transformer_text.py`、`gru_text.py`）。モダリティで設定を変えないモデルは分けない（`gru.py` のまま）。ファイルと違うモダリティを指定したら止まる仕組みを、どのモデルにも入れる
+- 渡すもの（モダリティごと）：②のフォルダの場所（中の `best.pt` と `summary.json` をそのまま読む）・システム名（`summary.json` の中）・`systems/` のコミットID・確認用の ρ（3シード平均と、選んだシードの値）
+- FT 側は `summary.json` のシステム名から `systems/{名前}.py` を読み込むので、**使ったファイルは必ず GitHub に入れる**
+
 ※ 11月までの分担：学習3人が各自で学習システム（CNN・GRU・Transformer）を作って比較（8章）、評価・統合が正解ラベルと評価スクリプト、フロントエンドがジャンルの下調べと仮の画面。
 
 ### 1.3 進め方（順番）
@@ -195,14 +203,16 @@ pj-5/
 | `systems/{名前}.py`            | 各自のモデルと学習                                        | `gru.py`・`transformer.py` はチームのリポジトリに入っている。1次元CNN は未push | その人だけ                                               |
 | `evaluation/highlight_eval.py` | 正解CSV作成・評価・比較・統合・切り抜き区間・グラフ       | 動作する                                                | 評価・統合担当                                           |
 | `features/extract_features.py` | `extract_visual / extract_audio / extract_text`           | 未実装                                                  | 担当未定（MoSu 以外の動画を使うときに必要）              |
-| `highlight/predict.py`         | `load_model / predict_scores`                             | 未実装                                                  | 担当未定                                                 |
+| `highlight/predict.py`         | `load_model / predict_scores`                             | 未実装                                                  | ファインチューニング担当（学習側は commit しない）       |
+| `finetune/`                    | ファインチューニング（`head` の調整）                     | FT 担当が作業中                                         | ファインチューニング担当（学習側は commit しない）       |
 | `highlight/clip.py`            | `select_segments / cut_clip`                              | 未実装                                                  | 担当未定                                                 |
 | `frontend/`                    | 画面                                                      | 仮                                                      | フロントエンド担当                                       |
-| `tools/*.py`                   | MoSu の変換・偽データ・プロトタイプ・ジャンルの表・人手評価の準備・モダリティの分析 | 動作する                                      | 相談してから                                             |
+| `tools/*.py`                   | MoSu の変換・偽データ・プロトタイプ・ジャンルの表・人手評価の準備・モダリティの分析 | 動作する                                      | 相談してから（`tools/make_questions.py` は FT 担当が更新） |
+| `ja_holdout.txt`               | 人手評価用に学習から外す動画の一覧（チームで同じものを使う） | まだない                                       | 学習側が commit してよい                                 |
 | `human_eval.html`              | 人手評価の回答ページ                                      | 動作する                                                | 相談してから                                             |
 | `outcome/`                     | 学習結果の比較表（8章）                                   | cod・game の結果あり                                    | 学習（EI）                                               |
 | `docs/server_setup.md`         | 計算サーバの手順書                                        | —                                                       | 相談してから                                             |
-| `jobs/*.sbatch`                | Slurm ジョブ（gpu_test / smoke / train）                  | 動作する                                                | 相談してから                                             |
+| `jobs/*.sbatch`                | Slurm ジョブ（gpu_test / smoke / train）                  | 動作する                                                | 学習用の sbatch は学習担当が commit してよい。それ以外は相談してから |
 | `pyproject.toml` / `uv.lock`   | 環境                                                      | uv.lock はコミット済み                                  | **全員に相談してから**                                   |
 
 ### 2.2 systems の決まり（学習担当向け）
@@ -226,6 +236,8 @@ def train_one_epoch(model, data, opt, args, dev, rng):
 - オプティマイザは `train.py` が作る（AdamW、lr は共通）。各自で変えない
 - 出力の大きさは自由（評価前に動画ごとに0〜1へ正規化される）
 - **これからは、モデルを `encode(X, M)`（出力（バッチ, 秒数, 128））と `head`（`nn.Linear(128, 1)` だけ）に分ける**（1.2「渡し方の決まり」、7.2）
+- モダリティごとに設定を変えるときは `systems/{モデル名}_{モダリティ}.py` に分ける（例：`transformer_text.py`）。`build_model(in_dim)` にはモダリティが届かないため
+- 分けたファイルは、`train_one_epoch` の最初で `args.modality` を確かめ、ファイルと違うモダリティなら止める（取り違え防止。全モデル共通）
 
 ---
 
@@ -348,6 +360,8 @@ main                      いつでも動く状態。直接 push しない
 **ルール**
 
 - 自分の `systems/{名前}.py` 以外は書き換えない
+- **学習担当が commit してよいもの**：`systems/` の中、`jobs/` の学習用 sbatch、`ja_holdout.txt`。**しないもの**：`train.py` などの共通部分（変えるなら先に相談）、データ・学習結果（`data/`、`runs_*/`、`best.pt`）、`finetune/`・`highlight/predict.py`・`tools/make_questions.py`（FT 担当）、`evaluation/`、`frontend/`（2026-12-04 の回答。transformer.md 2.7）
+- **push の前に必ず `git pull upstream main`**（FT 担当も人手評価まわりを push してくる）
 - 共通部分（`train.py`、`pyproject.toml`、`uv.lock`、`jobs/`、`val_error`、データ形式）を変えるときは**先にチームに相談**し、PR にまとめて変更する
 - `uv.lock` ができたらコミットして、全員 `uv sync --locked` で同じ環境にする。パッケージを追加したいときは相談
 - 提出する結果は「どのコミットで学習したか」がわかるようにする（PR 番号やコミットIDを10章に書く）
@@ -370,11 +384,14 @@ main                      いつでも動く状態。直接 push しない
 | 正解ラベルの変換方法                  | 実装済 | 評価・統合                  |        | `highlight_eval.py labels`（既定：`--gt-mode per_second`、`--normalize per_video`）。学習用の `prepare_mosu.py` は gt_score をそのまま使う（仮） |
 | 統合の重み                            | 着手   | 評価・統合                  |        | `highlight_eval.py ensemble` で単純平均（既定）と `--weights` の重み付きができる。重みの値は未定 |
 | 学習の担当の分け方                    | 決定   | 学習                        |            | 学習はモデルごとに担当を分ける。EI は Transformer（`systems/transformer.py`）、GRU などは別の人（1.2） |
-| 「モダリティごとの特化」の意味        | 要確認 | 学習                        |            | (a) 各モデルを映像・音声・字幕の3つそれぞれで改善する か、(b) モデルごとに担当モダリティを決める（例：Transformer＝字幕）か。7.1 は (a) で書いている |
+| 「モダリティごとの特化」の意味        | 決定   | 学習                        | 2026-12-04 | どのモデルがどのモダリティを担当するかは学習の2人（EI・GRU 担当）で決める。モダリティごとに違うモデルが混ざってよい。担当の割り振りは未定（EI の希望は Transformer＝字幕） |
+| `systems/` のファイル名               | 決定   | 学習                        | 2026-12-04 | `{モデル名}_{モダリティ}.py`。設定を変えないモデルは分けない。本体（`transformer.py`・`gru.py`）は改善前の基準に残す。モダリティ違いで止める仕組みを全モデルに入れる（2.2） |
+| FT 担当に渡すもの                     | 決定   | 学習 / ファインチューニング | 2026-12-04 | モダリティごとに、フォルダの場所・システム名・`systems/` のコミットID・確認用の ρ（3シード平均と選んだシード）。使ったファイルは必ず GitHub に入れる（1.2） |
+| commit してよい範囲                   | 決定   | 全員                        | 2026-12-04 | 学習：`systems/`・`jobs/` の学習用 sbatch・`ja_holdout.txt`。共通部分・データ・結果・FT/評価統合/フロントエンドの部分は commit しない（4.3） |
 | 新しい分担                            | 決定   | 全員                        | 2026-11-26 | 学習（EI は Transformer）・ファインチューニング・フロントエンド・評価統合（1.2）                                |
 | ファインチューニングへの渡し方        | 決定   | 学習 / ファインチューニング | 2026-11-26 | `encode(X, M)` →（バッチ, 秒数, 128）、`head` = `nn.Linear(128, 1)` だけ（1.2）                 |
-| `ja_holdout.txt` の置き場所・作る人   | 未確定 | （未確認）                  |        | 人手評価用に学習から外す動画のリスト（MoSu の video_id。MoSu の配布物ではなくチームが作る、9.18）。まだリポジトリにない |
-| `gru.py` の encode / head 化          | 決定   | GRU 担当                    |        | `gru.py` は GRU 担当が直す（EI は Transformer だけ）。直し方の参考は 7.2                         |
+| `ja_holdout.txt` の置き場所・作る人   | 一部決定 | （作る人は未確認）        | 2026-12-04 | 人手評価用に学習から外す動画のリスト（MoSu の video_id。MoSu の配布物ではなくチームが作る、9.18）。チームで同じものを使い、学習側が commit してよい。最終モデルはこれで外したデータで学習する。まだリポジトリにない |
+| `gru.py` の encode / head 化          | 決定   | GRU 担当                    |        | `gru.py` は GRU 担当が直す（EI は Transformer だけ）。sigmoid を外すので学習し直しが必要。そのとき `systems/grusplit.py`（FT 側のテスト用）は消してよい。直し方の参考は 7.2 |
 | 特徴量の受け渡しの形・変換を動かす場所 | 検討中 | フロントエンド × 評価統合   |        | Python で先に変換しておく形になりそう                                                            |
 | 共有データの置き場所                  | 未確定 | 全員                        |        | `HF_HOME` と `--data_dir` のパス                                                                 |
 | 本番のパーティション                  | 仮     | 全員                        |        | README の例は `a100_3g`。全員そろえる                                                            |
@@ -423,7 +440,8 @@ main                      いつでも動く状態。直接 push しない
 1. **encode / head の形にする**：`systems/transformer.py` を、1.2「渡し方の決まり」の形に直す（7.2）
 2. **人手評価用の動画を外してデータを作り直す**：`prepare_mosu.py` に `--exclude_list ja_holdout.txt` を付ける（7.6）
 3. **学習し直す**：Transformer を 3モダリティ × シード 0・1・2（7.8 のループを `for s in transformer` にする）。encode / head にしたことで、8章の結果より大きく下がっていないか確かめる
-4. **モダリティごとに改善する**（8.5.4 の改善点を、1回に1つずつ試す。モダリティごとに設定が違ってよい）
+4. **モダリティごとに改善する**（8.5.4 の改善点を、1回に1つずつ試す。モダリティごとに設定が違ってよい。設定は `systems/transformer_{visual,audio,text}.py` に分ける。transformer.md 1.3・2.6）
+   - どのモダリティを Transformer が担当するかは GRU 担当と決める（5章）。決まるまでは3つとも試す
 
    | モダリティ | Transformer の今の ρ（cod / game） | 参考：GRU | まず試すこと                                                                     |
    | ---------- | ---------------------------------- | --------- | -------------------------------------------------------------------------------- |
@@ -432,13 +450,17 @@ main                      いつでも動く状態。直接 push しない
    | 字幕       | 0.369 / 0.307                      | 0.424 / 0.361 | 一番 GRU に近い。字幕のない秒が多い（9.10）ので、近くの秒の変化を拾う工夫（8.5.4 の 5） |
 
 5. **比べる**：`compare` の表（val 全体）と比較グラフ（7.3）で、改善前と改善後の Transformer を比べる。GRU などほかのモデルの結果は、それぞれの担当から受け取って並べる
-6. **渡す**：ファインチューニング担当に、モダリティごとの Transformer の `best.pt` と、コミットIDを渡す（どのモダリティでどのモデルを使うかは、学習の担当みんなで比べて決める）
+6. **渡す**：`git pull upstream main` → 使った `systems/` のファイルを push → ファインチューニング担当に、担当モダリティごとに次の4つを渡す（1.2、transformer.md 2.8）
+   - ②のフォルダの場所（例：`runs_nojp/transformer_text_text_seed1`。中の `best.pt` と `summary.json` をそのまま読んでもらう）
+   - システム名（`summary.json` に入っているもの。例：`transformer_text`）
+   - そのときの `systems/` のコミットID
+   - 確認用の ρ（3シードの平均と、選んだシードの値）
 
-**要確認**
+**決まったこと・残っていること**
 
-- 「モダリティごとに合うモデルへの特化」の意味（5章）：(a) Transformer を映像・音声・字幕の3つそれぞれで改善する か、(b) モデルごとに担当モダリティを決める（例：Transformer＝字幕、GRU＝音声）か。上は (a) で書いている。(b) なら、4 の表は担当のモダリティだけにする
-- `ja_holdout.txt` はまだリポジトリにない。MoSu の配布物ではなく、人手評価の問題（`questions_*.json`）に使う動画からチームが作るリスト（9.18）。置き場所と作る人を確認する（5章）
-- `--exclude_list` は `train.py` ではなく `tools/prepare_mosu.py` のオプション
+- 「モダリティごとの特化」は、学習の2人でモデルごとの担当モダリティを決める形（5章、2026-12-04）。担当の割り振りはまだ。決まったら 4 の表は担当のモダリティだけにする
+- `ja_holdout.txt` はまだリポジトリにない。チームで同じものを使い、学習側が commit してよいことになった（9.18）。作る人は確認する
+- `--exclude_list` は `train.py` ではなく `tools/prepare_mosu.py` のオプション（回答の「--excludelist」はこれのこと）
 
 ### 7.2 encode / head の形にする
 
@@ -460,7 +482,8 @@ def forward(self, X, M):
 
 **gru.py**（GRU 担当が直す。参考として書いておく）：双方向で隠れ64 × 2 = 128 なので、`encode` の出力はもう128次元になっている。`forward` の最後の `torch.sigmoid` を外し、GRU の部分を `encode` にまとめる。
 
-- sigmoid を外すと出力の範囲が変わるので、**必ず学習し直す**
+- sigmoid を外すと出力の範囲が変わるので、**必ず学習し直す**。そのとき `systems/grusplit.py`（FT 側のテスト用）は消してよい
+- モダリティごとに設定を変えるなら `gru_{モダリティ}.py` に分け、違うモダリティを指定したら止まる仕組みも入れてもらう（2.2）
 - 損失は今と同じ MSE（正解は0〜1）。評価の前に動画ごとに0〜1へ正規化されるので、出力が0〜1の外に出ても評価は変わらない
 
 ### 7.3 結果をグラフで比べる（3シード平均・システムを重ねる）
@@ -752,6 +775,7 @@ python evaluation/highlight_eval.py evaluate --truth <正解CSV> \
 
 - Spearman ρ・MAE・top10_overlap が表示される（正解CSVと動画・秒数が完全に一致している必要がある）
 - 提出：`pred_val.csv`（1システムにつき 3モダリティ × 3シード＝9個）を評価・統合担当に渡す（`compare` で並べて比べてもらう）。どのコミットで学習したか（`git log --oneline -1`）も伝える
+- ファインチューニング担当へ：`ja_holdout.txt` を外したデータで学習した結果から、モダリティごとに「フォルダの場所・システム名・`systems/` のコミットID・確認用の ρ（3シード平均と選んだシード）」を渡す（7.1 の 6）。ρ は `compare` の表から、3シードの平均と、渡すシード（`best.pt`）の値を書く
 - 結果（`runs_mosu/`）は Git に入らない（`.gitignore`）。チームの結果を見たいときは 9.16
 - `demo_mosu.py` に `--out demo_out/<名前>` を付けて保存先を分けて27個作ると、7.3 の手順でシステムを重ねたグラフにできる。どのコミットで学習したかは10章にも書く
 
@@ -1346,7 +1370,8 @@ squeue -u "$USER"                    # 今動いている自分のジョブ
   2. `tools/make_questions.py` で、人手評価の問題（`questions_{set_id}.json`）を作る
   3. 問題に使った動画の video_id を1行に1つ書いたものが `ja_holdout.txt`
 - `make_questions.py` は、MoSu で **train** に入っている動画を `"split": "holdout"` と書き換えている。つまり、もともと学習用（train）の動画を、人手評価のために**学習から外して取っておく**、という意味。
-- そのため「学習用の動画が入っている」のは正しい。ただしファイルは MoSu に入っておらず、チーム（人手評価・ファインチューニングの担当）が作る。まだリポジトリにはないので、置き場所と作る人を確認する（5章）。
+- そのため「学習用の動画が入っている」のは正しい。ただしファイルは MoSu に入っておらず、チーム（人手評価・ファインチューニングの担当）が作る。まだリポジトリにはない。
+- 2026-12-04 の回答で、チームで同じものを使うために**学習側が commit してよい**ことになった。最終的に FT 担当に渡すモデルは、これで外したデータで学習したもの（作る人は確認する。5章）。
 - 外し方：`prepare_mosu.py --exclude_list ja_holdout.txt`（7.6）。外さないと、人手評価に使う動画をモデルが学習してしまい、人手評価が公平でなくなる。
 
 ---

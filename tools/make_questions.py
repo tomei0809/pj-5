@@ -3,6 +3,7 @@ make_questions.py ― 人手評価の問題ファイル（questions.json）を�
 
 使い方: python tools/make_questions.py --videos ja_game_videos.csv --splits val --set_id pilot --n 10
         python tools/make_questions.py --videos ja_game_videos_genre.csv --splits test --genres FPS 格闘 --set_id eval
+        python tools/make_questions.py --videos ja_game_videos_genre.csv --splits train --skip_head 30 --max_per_genre 10 --set_id tune
         python tools/make_questions.py --videos ja_game_videos.csv --splits train --set_id tune
         python tools/make_questions.py --videos ja_game_videos.csv --splits test --set_id eval
 入力:   --videos の CSV（find_ja_videos.py の ja_game_videos.csv など。video_id, youtube_id の列が必要）
@@ -17,6 +18,8 @@ make_questions.py ― 人手評価の問題ファイル（questions.json）を�
   MR2 = MR1 から --gap 秒以上空いた区間の中で、平均が一番高い区間
   R   = MR1・MR2 のどちらからも --gap 秒以上空いた区間から、乱数で選ぶ
   3つのどの組も、区間と区間の間が --gap 秒以上空く。取れない動画は使わない。
+  --skip_head 秒を付けると、動画の最初のその秒数は候補にしない（3つとも、開始秒が --skip_head 以上になる）。
+    試行で、動画の冒頭の区間は Most Replayed が高くても人にほぼ選ばれなかったため。MR1・MR2 は「冒頭を除いた中で」の1位・2位になる。
 """
 import argparse, csv, json, random
 from collections import Counter
@@ -35,6 +38,8 @@ def parse_args():
     p.add_argument("--gap", type=int, default=30)  # 候補どうしの間の最小の空き（秒）
     p.add_argument("--n", type=int, default=0)  # 問題の数の上限。0なら使える動画を全部
     p.add_argument("--max_per_channel", type=int, default=0)  # 1チャンネルあたりの上限。0なら制限なし
+    p.add_argument("--max_per_genre", type=int, default=0)  # 1ジャンルあたりの上限（ジャンルの数をそろえる）。0なら制限なし
+    p.add_argument("--skip_head", type=int, default=0)  # 動画の最初のこの秒数は候補にしない
     p.add_argument("--seed", type=int, default=0)  # R の位置と、--n で選ぶ動画を決める乱数（同じ値なら同じ問題になる）
     p.add_argument("--out", default=None)
     return p.parse_args()
@@ -58,17 +63,18 @@ def far_from(starts, others, clip, gap):
     return ok
 
 
-def candidates(g, clip, gap, rng):
+def candidates(g, clip, gap, rng, skip_head=0):
     m = window_means(np.asarray(g, float), clip)
-    if len(m) == 0:
-        return None, "短すぎる"
     starts = np.arange(len(m))
-    s1 = int(np.argmax(m))
-    ok2 = far_from(starts, [s1], clip, gap)
+    usable = starts >= skip_head  # 冒頭の skip_head 秒は候補にしない
+    if not usable.any():
+        return None, "短すぎる"
+    s1 = int(starts[usable][np.argmax(m[usable])])
+    ok2 = usable & far_from(starts, [s1], clip, gap)
     if not ok2.any():
         return None, "MR2 が取れない"
     s2 = int(starts[ok2][np.argmax(m[ok2])])
-    okr = far_from(starts, [s1, s2], clip, gap)
+    okr = usable & far_from(starts, [s1, s2], clip, gap)
     if not okr.any():
         return None, "R が取れない"
     sr = int(rng.choice(starts[okr].tolist()))
@@ -91,7 +97,7 @@ def main():
     rng = random.Random(args.seed)
     rng.shuffle(rows)  # --n や --max_per_channel で切るときに、先頭の動画ばかり選ばれないように
 
-    questions, skipped, per_channel = [], Counter(), Counter()
+    questions, skipped, per_channel, per_genre = [], Counter(), Counter(), Counter()
     with h5py.File(f"{args.mosu_dir}/mosu_gt.h5", "r") as gt:
         for r in rows:
             if args.n and len(questions) >= args.n:
@@ -100,15 +106,19 @@ def main():
             if args.max_per_channel and ch and per_channel[ch] >= args.max_per_channel:
                 skipped["チャンネルの上限"] += 1
                 continue
+            genre = r.get("genre") or (r.get("genre_tags") or "").split("|")[0] or "不明"
+            if args.max_per_genre and per_genre[genre] >= args.max_per_genre:
+                skipped["ジャンルの上限"] += 1
+                continue
             if r["video_id"] not in gt:
                 skipped["正解がない"] += 1
                 continue
-            cands, why = candidates(gt[r["video_id"]]["gt_score"][()], args.clip, args.gap, rng)
+            cands, why = candidates(gt[r["video_id"]]["gt_score"][()], args.clip, args.gap, rng, args.skip_head)
             if why:
                 skipped[why] += 1
                 continue
-            genre = r.get("genre") or (r.get("genre_tags") or "").split("|")[0] or "不明"
             per_channel[ch] += 1
+            per_genre[genre] += 1
             questions.append({"question_id": f"q{len(questions) + 1:02d}", "video_id": r["video_id"],
                               "youtube_id": r["youtube_id"], "title": r.get("title", ""), "genre": genre,
                               "split": "holdout" if r.get("split") == "train" else r.get("split", ""),
@@ -116,7 +126,8 @@ def main():
 
     out = args.out or f"questions_{args.set_id}.json"
     with open(out, "w", encoding="utf-8") as f:
-        json.dump({"set_id": args.set_id, "clip_sec": args.clip, "gap_sec": args.gap, "questions": questions},
+        json.dump({"set_id": args.set_id, "clip_sec": args.clip, "gap_sec": args.gap,
+                   "skip_head_sec": args.skip_head, "questions": questions},
                   f, ensure_ascii=False, indent=1)
     print(f"問題 {len(questions)}問 → {out}（元の候補 {len(rows)}本）")
     if skipped:

@@ -6,18 +6,27 @@ find_ja_videos.py ― ゲーム（cluster_id 1）の動画から、タイトル�
   時間がかかる（1万本強で30分〜1時間）ので、②のログインノードで tmux の中で動かす。
   途中で止まっても、もう一度同じコマンドを実行すれば続きから取る。
 
-入力:   mosu/mosu_metadata.csv, mosu/mosu_split.json, mosu/vocabulary.csv
+入力:   ja_exclude.txt（あれば）目で見て外す動画の video_id。例：「Abcd  # BGMの動画」
+        mosu/mosu_metadata.csv, mosu/mosu_split.json, mosu/vocabulary.csv
 出力:   mosu/oembed_cache.csv     取ってきたタイトルとチャンネル名（全部の動画。見られない動画は ok=0）
         ja_game_videos.csv        日本語の動画の一覧（split・タグ・ジャンル・プレイ動画でなさそうかの印つき）
         画面に、split ごとの本数、ゲームのジャンル別・タイトル別・チャンネル別の本数
 """
-import argparse, ast, csv, json, os, re, time, urllib.error, urllib.request
+import argparse, ast, csv, json, os, re, time, unicodedata, urllib.error, urllib.request
 from collections import Counter
 
-KANA = re.compile(r"[぀-ヿ]")  # ひらがな・カタカナ（漢字だけだと中国語も入るので、かなで判定）
+KANA = re.compile(r"[ぁ-ゖァ-ヺ]")  # ひらがな・カタカナの文字（漢字だけだと中国語も入るので、かなで判定。長音「ー」と中黒「・」は数えない）
 # プレイ動画でなさそうなタイトル（PV、紹介映像、インタビューなど）。印を付けるだけで、外しはしない
-NOT_PLAY = re.compile(r"PV|CM|トレーラー|Trailer|プロモーション|紹介映像|インタビュー|Developer|"
-                      r"開発者|発表|ティザー|Teaser|オープニング|Opening|OP\b|ED\b|MAD|AMV", re.I)
+NOT_PLAY_SHORT = re.compile(r"(?<![A-Za-z])(PV|CM|OP|ED|OST|MAD|AMV|BGM)(?![A-Za-z])")  # 短い英字は単語として出たときだけ（「Unlimited」の ed などを拾わない）
+NOT_PLAY_WORDS = re.compile(r"トレーラー|Trailer|プロモーション|紹介映像|インタビュー|Developer|開発者|発表|ティザー|Teaser|"
+                            r"オープニング|Opening|アレンジ|作業用|耐久|サントラ|メドレー|リミックス|Remix|演奏|弾いてみた|歌ってみた|"
+                            r"R-?18|18禁|開封", re.I)
+
+
+def not_play(title):
+    """タイトルから見て、プレイ動画でなさそうか。全角の「ＢＧＭ」なども拾えるように NFKC でそろえてから調べる"""
+    t = unicodedata.normalize("NFKC", title)
+    return bool(NOT_PLAY_SHORT.search(t) or NOT_PLAY_WORDS.search(t))
 GENERIC = {"Game", "Video game", "Games", "Gameplay", "PC game", "Mobile game"}
 
 
@@ -29,6 +38,8 @@ def parse_args():
     p.add_argument("--sleep", type=float, default=0.2)  # 問い合わせの間隔（短すぎると YouTube に止められる）
     p.add_argument("--analyze_only", action="store_true")
     p.add_argument("--top", type=int, default=20)
+    p.add_argument("--exclude", default="ja_exclude.txt")  # 目で見て外す動画の video_id（1行に1つ。# 以降はメモ）。ファイルがなければ何もしない
+    p.add_argument("--min_kana", type=int, default=2)  # かながこの文字数以上あれば日本語とみなす（顔文字の「ツ」1文字などを除くため）
     return p.parse_args()
 
 
@@ -81,6 +92,11 @@ def table(counter, top, total, head):
 
 def main():
     args = parse_args()
+    manual = set()
+    if os.path.exists(args.exclude):
+        with open(args.exclude, encoding="utf-8-sig") as f:
+            manual = {line.split("#")[0].strip() for line in f} - {""}
+        print(f"{args.exclude} の {len(manual)}本は、プレイ動画でないものとして扱う")
     with open(f"{args.mosu_dir}/vocabulary.csv", encoding="utf-8") as f:
         vocab = {int(r["Index"]): r["Name"] for r in csv.DictReader(f)}
     with open(f"{args.mosu_dir}/mosu_metadata.csv", encoding="utf-8-sig") as f:
@@ -97,7 +113,7 @@ def main():
     rows = []
     for v in meta:
         c = info.get(v["video_id"])
-        if not c or c["ok"] != "1" or not KANA.search(c["title"]):
+        if not c or c["ok"] != "1" or len(KANA.findall(c["title"])) < args.min_kana:
             continue
         tags = [vocab.get(t, str(t)) for t in ast.literal_eval(v["labels"])]
         tags = [t for t in tags if t not in GENERIC]
@@ -107,7 +123,7 @@ def main():
                      "youtube_id": v["youtube_id"], "duration": v["duration"], "title": c["title"],
                      "channel": c["channel"], "genre_tags": "|".join(genres),
                      "other_tags": "|".join(t for t in tags if t not in genres),
-                     "maybe_not_play": int(bool(NOT_PLAY.search(c["title"])))})
+                     "maybe_not_play": int(not_play(c["title"]) or v["video_id"] in manual)})
     with open(args.out, "w", encoding="utf-8-sig", newline="") as f:  # BOM つき：Excel で文字化けしない
         w = csv.DictWriter(f, fieldnames=list(rows[0]) if rows else ["split"])
         w.writeheader()
@@ -129,6 +145,11 @@ def main():
     table(Counter(g for r in play for g in r["genre_tags"].split("|") if g), args.top, n, "ゲームのジャンル（タグ）")
     table(Counter(t for r in play for t in r["other_tags"].split("|") if t), args.top, n, "そのほかのタグ（タイトル名など）")
     table(Counter(r["channel"] for r in play), args.top, n, "チャンネル（同じチャンネルに偏っていないか）")
+    few = [r for r in rows if len(KANA.findall(r["title"])) <= args.min_kana + 1]
+    if few:
+        print(f"\n===== かなが少ないタイトル（{args.min_kana + 1}文字以下。日本語の動画か目で確認） =====")
+        for r in few[:30]:
+            print(f"{r['split']:5s} {r['video_id']}  {r['title']}")
     print(f"\n一覧 → {args.out}（maybe_not_play=1 はタイトルから見てプレイ動画でなさそうなもの。目で確認すること）")
 
 

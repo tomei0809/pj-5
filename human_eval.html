@@ -241,15 +241,18 @@ function playSlot(i) {
   $("playerErr").classList.add("hidden");
   player.loadVideoById({videoId: cur.q.youtube_id, startSeconds: c.start_sec, endSeconds: c.start_sec + S.clip});
   clearInterval(poll);
-  poll = setInterval(() => {  // 区間の終わりまで再生されたら「視聴済み」にする
+  poll = setInterval(() => {  // 区間の終わりに来たら止めて「視聴済み」にする（endSeconds が効かない場合があるので自分で止める）
     const t = player.getCurrentTime ? player.getCurrentTime() : 0;
-    if (t >= c.start_sec + S.clip - 0.5) markWatched();
-  }, 250);
+    const playing = !player.getPlayerState || player.getPlayerState() === YT.PlayerState.PLAYING;
+    if (playing && (t >= c.start_sec + S.clip - 0.2 || t < c.start_sec - 1)) {
+      if (player.pauseVideo) player.pauseVideo();  // 区間の外を再生していたら止める（次の問題に進むまで見張り続ける）
+    }
+    if (t >= c.start_sec + S.clip - 0.2) markWatched();
+  }, 100);
   renderCands();
 }
 function markWatched() {
   if (cur && cur.active !== null && !cur.watched[cur.active]) { cur.watched[cur.active] = true; renderAll(); }
-  clearInterval(poll);
 }
 
 // ===== 1問 =====
@@ -262,6 +265,7 @@ function nextQuestion() {
     watched: [false, false, false], plays: [0, 0, 0], active: null,
     rank1: null, rank2: null, fam: null, shownAt: performance.now(),
   };
+  clearInterval(poll);
   if (player && player.stopVideo) player.stopVideo();
   $("playerErr").classList.add("hidden");
   const n = Object.keys(S.answers).length;
@@ -330,6 +334,7 @@ $("dlBtn").onclick = download;
 $("dlBtn2").onclick = download;
 
 function finish() {
+  clearInterval(poll);
   if (player && player.stopVideo) player.stopVideo();
   $("quiz").classList.add("hidden");
   $("done").classList.remove("hidden");

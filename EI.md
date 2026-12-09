@@ -320,6 +320,8 @@ def train_one_epoch(model, data, opt, args, dev, rng):
   | `in_norm` | False | True：入力を √128 倍する代わりに LayerNorm で大きさをそろえる（8.5.4 の 1） |
   | `conv` | False | True：前後1秒を混ぜる畳み込みを足す（8.5.4 の 5） |
   | `alibi` | False | True：離れた秒ほど注意を弱める（ALiBi。重みは増えない。transformer.md 2.9 の A-2、2026-12-08） |
+  | `center` | False | True：各秒の特徴から動画の平均を引いたもの（動画の中で目立つか）を `Linear(128, 128)` に通して足す。重みが 16,512 個増える（transformer.md 2.9 の A-6、2026-12-09） |
+  | `crop` | 0 | 学習のとき、長い動画からランダムに切り出す秒数（0：切り出さない）。評価は全体のまま。重みは変わらない（transformer.md 2.9 の A-5、2026-12-09） |
 
 - モダリティごとの設定は `systems/transformer_{visual,audio,text}.py` の `CFG` に書く（字幕は `{"in_norm": True, "dropout": 0.3}`、映像・音声は `CFG = {}`＝本体と同じ。8.6）。本体の `BASE` は書き替えない
 - `D_MODEL`（128。encode の出力の決まり）・`N_HEAD`・`D_FF`・`CLIP` はファイルの先頭の定数のまま
@@ -1223,6 +1225,20 @@ return torch.sigmoid(self.head(self.norm(h)).squeeze(-1))   # GRU と同じ
 - dropout をさらに強めても、層を増やしても変わらない。**`CFG` で変えられるものでは約 0.39 で頭打ち**。GRU（0.424）との差 0.034 は残る。相対位置（ALiBi、6）も変わらなかった。この先の候補（GRU との組み合わせ、字幕のない秒の扱い。どれも `encode` の中だけの変更で、損失は MSE のまま）は transformer.md 2.9
 - 映像・音声はまだ試していない。字幕で効いたのはモダリティによらない直し方で、基準も低い（0.139 / 0.121）ので、同じ設定から試すのがよい
 
+**完成版（ゲーム全体から `ja_holdout.txt` を外したデータ、2026-12-09）**
+
+決めた `CFG`（3）のまま、`data_game_nojp`（train 9,056本・val 1,157本）で a100_1g で学習し直した。そのあと、同じデータで2つの改善案も試した。
+
+| 設定 | ρ シード0 / 1 / 2 | **ρ 平均** | 完成版との差 | MAE 平均 | top10 平均 | 結果 |
+| ---- | ----------------- | ---------- | ------------ | -------- | ---------- | ---- |
+| 完成版（3、`runs_game_nojp`） | 0.334 / 0.344 / 0.309 | **0.329** | — | 0.266 | 0.283 | **FT に渡す（シード1）** |
+| ＋`crop: 120`（学習で120秒を切り出す） | 0.281 / 0.224 / 0.221 | **0.242** | −0.087 | 0.217 | 0.275 | 大きく下がった |
+| ＋`center`（動画の平均との差を足す） | 0.348 / 0.308 / 0.343 | **0.333** | +0.004 | 0.247 | 0.283 | 変わらず |
+
+- 参考：8章の game（`CFG = {}`）は 0.307、GRU の game は 0.361（val が 1,045本で少し違うので目安）
+- 切り出しが大きく下がったのは、学習で120秒の中だけを見比べることに慣れ、評価で動画全体を見たときに注意の配り方がずれたためと見ている
+- `alibi`・`crop`・`center` は `transformer.py` に既定オフで残す。字幕の Transformer は、ゲーム全体で 0.33 前後が限界に近い。詳しくは transformer.md 2.6・2.9
+
 ---
 
 ## 9. 質問に対する回答
@@ -1532,4 +1548,6 @@ squeue -u "$USER"                    # 今動いている自分のジョブ
 | 2026-12-08 | 学習（EI） | main（1fc9f1f） | `systems/transformer_text.py` | 字幕の `CFG` を `{"in_norm": True, "dropout": 0.3}` にした（cod で ρ 0.367 → 0.390。8.6） | なし。`transformer_text` で学習した `best.pt` は、この `CFG` のファイルでないと読めない |
 | 2026-12-08 | 学習（EI） | 手元（未commit） | `systems/transformer.py`、`ei_tools/check_transformer.py` | `BASE` に `alibi`（既定 False）を追加。True で、離れた秒ほど注意を弱める（ALiBi、重みは増えない）。確認ツールに 6 を追加 | なし（既定の False なら今までと同じモデル・同じ出力。`best.pt` もそのまま読める） |
 | 2026-12-09 | 学習（EI） | 手元（未commit） | `ei_tools/make_ja_holdout.py`（新規、個人用） | `ja_game_videos.csv`（`find_ja_videos.py` の出力）から `ja_holdout.txt`（train の日本語の動画すべて）を作り、人手評価の問題（`questions_tune_r*.json`・`questions_eval.json`）の動画のうち元が train のものが全部入っているかを確かめる。足りなければ止まる | なし（個人用。作った `ja_holdout.txt` は commit してチームで使う） |
+| 2026-12-09 | 学習（EI） | 手元（未commit） | `systems/transformer.py`、`ei_tools/check_transformer.py` | `BASE` に `center`（既定 False）を追加。True で、各秒の特徴から動画の平均を引いたものを足す（重み +16,512）。確認ツールに 8 を追加 | なし（既定の False なら今までと同じモデル。`best.pt` もそのまま読める） |
+| 2026-12-09 | 学習（EI） | 手元（未commit） | `systems/transformer.py`、`ei_tools/check_transformer.py` | `BASE` に `crop`（既定 0）を追加。学習のときだけ長い動画からランダムに区間を切り出す。位置エンコーディングは元の秒から数える（`encode` に省略できる引数 `pos0`）。確認ツールに 7 を追加 | なし（既定の0なら今までと同じ学習。`encode(X, M)` もそのまま使え、`best.pt` も読める） |
 | 2026-12-09 | 学習（EI） | 手元（未commit） | `ei_tools/prepare_mosu_resume.py`（新規、個人用） | `tools/prepare_mosu.py` を途中から再開できるようにしたもの。できている動画は飛ばし、Hugging Face の一時的なエラー（502 など）は待って読み直す。動画の選び方・出力は同じ。`tools/prepare_mosu.py` は書き替えていない | なし（個人用。止まったときは同じ引数でこちらを打つ） |

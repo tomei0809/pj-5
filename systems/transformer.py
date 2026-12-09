@@ -33,7 +33,24 @@ BASE = dict(
     dropout=0.1,
     in_norm=False,  # True：入力を √128 倍する代わりに LayerNorm で大きさをそろえる
     conv=False,  # True：前後1秒を混ぜる畳み込みを足す
+    alibi=False,  # True：離れた秒ほど注意を弱める（ALiBi。重みは増えない）
 )
+
+
+def alibi_slopes(n_head):
+    """ヘッドごとの係数（ALiBi の論文と同じ 2^(-8k/n)）。4ヘッドなら 1/4, 1/16, 1/64, 1/256"""
+    return [2.0 ** (-8.0 * (k + 1) / n_head) for k in range(n_head)]
+
+
+def alibi_mask(M, n_head):
+    """注意に足す値（バッチ×ヘッド, 秒数, 秒数）。−係数×離れた秒数。詰め物の秒は注意の対象から外す（−∞）"""
+    B, T = M.shape
+    pos = torch.arange(T, device=M.device, dtype=torch.float32)
+    dist = (pos[None, :] - pos[:, None]).abs()  # （T, T）離れた秒数
+    slopes = torch.tensor(alibi_slopes(n_head), device=M.device).view(1, n_head, 1, 1)
+    bias = -slopes * dist  # （1, ヘッド, T, T）
+    pad = torch.zeros(B, 1, 1, T, device=M.device).masked_fill(~M[:, None, None, :], float("-inf"))
+    return (bias + pad).reshape(B * n_head, T, T)  # PyTorch の形（バッチ×ヘッド, T, T）
 
 
 def positional_encoding(T, d, dev):
@@ -57,6 +74,7 @@ class HighlightTransformer(nn.Module):
         # 既定（False）のときは層を作らない → 重みの名前と数が今までと同じになる
         self.in_norm = nn.LayerNorm(D_MODEL) if c["in_norm"] else None
         self.conv = nn.Conv1d(D_MODEL, D_MODEL, 3, padding=1) if c["conv"] else None
+        self.alibi = c["alibi"]  # 重みを持たないので、False でも True でも重みの名前と数は同じ
         self.drop = nn.Dropout(c["dropout"])
         layer = nn.TransformerEncoderLayer(D_MODEL, N_HEAD, D_FF, c["dropout"],
                                            batch_first=True, norm_first=True)  # Pre-LN：学習が安定しやすい
@@ -72,7 +90,18 @@ class HighlightTransformer(nn.Module):
         if self.conv is not None:
             h = h * M.unsqueeze(-1)  # 詰め物の秒を0にする（畳み込みで混ざらないように）
             h = h + self.conv(h.transpose(1, 2)).transpose(1, 2)  # 前後1秒を混ぜて足す
-        h = self.encoder(self.drop(h), src_key_padding_mask=~M)  # 詰め物（False）は注意の対象から外す
+        if self.alibi:
+            # 近い秒ほど重く見る。詰め物の秒を外す処理も、この値の中に入れてある
+            # 評価時（eval・勾配なし）の高速経路は、注意に渡す表を「外すかどうか」の真偽として扱うので、
+            # 足す値の表（ALiBi）だと NaN になる。ALiBi のときだけ高速経路を止め、終わったら元に戻す
+            fast = torch.backends.mha.get_fastpath_enabled()
+            torch.backends.mha.set_fastpath_enabled(False)
+            try:
+                h = self.encoder(self.drop(h), mask=alibi_mask(M, N_HEAD).to(h.dtype))
+            finally:
+                torch.backends.mha.set_fastpath_enabled(fast)
+        else:
+            h = self.encoder(self.drop(h), src_key_padding_mask=~M)  # 詰め物（False）は注意の対象から外す
         return self.norm(h)  # （バッチ, 秒数, 128）
 
     def forward(self, X, M):

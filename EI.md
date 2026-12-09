@@ -68,15 +68,27 @@ runs/{system}_{modality}_seed{n}/   best.pt, pred_val.csv, summary.json
 - `head` は `nn.Linear(128, 1)` だけ。後ろに sigmoid などの関数は入れない
 - `forward` は `head(encode(X, M))` の値をそのまま返す（切り抜き・評価もこの値を使う）
 - 学習し直すときは、人手評価用に取っておく動画（`ja_holdout.txt`）を `prepare_mosu.py --exclude_list` で外す
-  - `ja_holdout.txt` は MoSu の配布物ではない。人手評価の問題に使う MoSu の動画（主に MoSu の train にある日本語のゲーム動画）の video_id を、チームが1行に1つ書いたリスト（9.18）
+  - `ja_holdout.txt` は MoSu の配布物ではない。**MoSu の train に入っているゲームの日本語の動画すべて**の video_id を1行に1つ書いたリスト（人手評価に使う動画もこれに含まれる）。学習側が `find_ja_videos.py` の出力から作る（2026-12-09 の回答、9.18）
 - 理由：ファインチューニングでは `encode` をそのまま使い、人手評価の票で `head` だけを調整する。`head` の形がそろっていれば、どのモデルでも同じ方法で調整できる
 
 **ファインチューニング担当からの回答で決まったこと（2026-12-04）**（詳しくは transformer.md 1.1・2.8）
 
 - どのモデルがどのモダリティを担当するかは、学習の2人（EI と GRU 担当）で決める。モダリティごとに違うモデルが混ざっていてよい
 - 最終的に使うモデルは、`ja_holdout.txt` を `prepare_mosu.py --exclude_list` で外したデータで学習したもの
+
+**2回目の回答で決まったこと（2026-12-09）**（詳しくは transformer.md 1.1 の2回目・2.4）
+
+- `ja_holdout.txt` は**学習側で作る**。範囲は「train に入っている日本語の動画すべて」。`find_ja_videos.py` の出力 `ja_game_videos.csv` の `split == train` の video_id。人手評価の問題の動画のうち、元が train のものが全部入っているかを確かめる（`ei_tools/make_ja_holdout.py`）
+- 最終的に使うモデルは、cod ではなく **ゲーム全体（cluster 1）から `ja_holdout.txt` を外したデータ（`data_game_nojp`）** で、cod で決めた設定のまま学習し直したもの（人手評価の動画が FPS・格闘・GTA・ポケモンにまたがるため）
+- 本家には `systems/`（と `ja_holdout.txt`）だけを、pull してから push する。入れる前に encode / head の形を確認する（ALiBi などを入れた場合も）
 - ファイル名は `{モデル名}_{モダリティ}.py`（例：`transformer_text.py`、`gru_text.py`）。モダリティで設定を変えないモデルは分けない（`gru.py` のまま）。ファイルと違うモダリティを指定したら止まる仕組みを、どのモデルにも入れる
 - 渡すもの（モダリティごと）：②のフォルダの場所（中の `best.pt` と `summary.json` をそのまま読む）・システム名（`summary.json` の中）・`systems/` のコミットID・確認用の ρ（3シード平均と、選んだシードの値）
+
+**3回目の回答で決まったこと（2026-12-09、GPU の相談への返事）**（詳しくは transformer.md 1.1 の3回目・2.6）
+
+- a100_3g が22時間以上空かないため、**完成版のモデルは2人とも a100_1g で学習する**。期限までにモデルをそろえることを最優先にする
+- 学習時間の比較は、余裕があればあとで 3g が空いたときに、完成版と同じ設定で数エポックだけ回して1エポックの時間を測る。重みは 1g で学習したものをそのまま使う
+- 間に合わなければ、学習時間は「1g で測った値」として書く
 - FT 側は `summary.json` のシステム名から `systems/{名前}.py` を読み込むので、**使ったファイルは必ず GitHub に入れる**
 
 ※ 11月までの分担：学習3人が各自で学習システム（CNN・GRU・Transformer）を作って比較（8章）、評価・統合が正解ラベルと評価スクリプト、フロントエンドがジャンルの下調べと仮の画面。
@@ -173,7 +185,9 @@ pj-5/
 │   └── analyze_modalities.py モダリティごとの得意な形と、モダリティ間の相関を調べる
 ├── ei_tools/               EI の個人用ツール（チームのリポジトリには入れない）
 │   ├── plot_seed_mean.py   demo_mosu.py の結果を3シード平均にし、モダリティごとに正解と3システムを1枚に重ねる（7.3）
-│   └── check_transformer.py transformer.py の②③の変更で予測が変わっていないかを一度だけ確かめる（7.2）
+│   ├── check_transformer.py transformer.py の②③の変更で予測が変わっていないか、ALiBi が正しく動くかを確かめる（7.2）
+│   ├── make_ja_holdout.py  ja_holdout.txt を作り、人手評価の動画が全部入っているかを確かめる（7.6、transformer.md 2.4）
+│   └── prepare_mosu_resume.py  tools/prepare_mosu.py を途中から再開できるようにしたもの（同じ引数。一時的なエラーは待って読み直す。7.6）
 ├── outcome/                学習結果の比較表（compare_*.csv、summary_*.csv。8章）
 ├── powerpoint/             中間発表のスライドとテンプレート
 ├── docs/
@@ -210,7 +224,7 @@ pj-5/
 | `highlight/clip.py`            | `select_segments / cut_clip`                              | 未実装                                                  | 担当未定                                                 |
 | `frontend/`                    | 画面                                                      | 仮                                                      | フロントエンド担当                                       |
 | `tools/*.py`                   | MoSu の変換・偽データ・プロトタイプ・ジャンルの表・人手評価の準備・モダリティの分析 | 動作する                                      | 相談してから（`tools/make_questions.py` は FT 担当が更新） |
-| `ja_holdout.txt`               | 人手評価用に学習から外す動画の一覧（チームで同じものを使う） | まだない                                       | 学習側が commit してよい                                 |
+| `ja_holdout.txt`               | 学習から外す動画の一覧（train の日本語の動画すべて。チームで同じものを使う） | まだない。学習側（EI）がサーバで作る（2026-12-09 に決定、transformer.md 2.4） | 学習側が commit してよい                                 |
 | `human_eval.html`              | 人手評価の回答ページ                                      | 動作する                                                | 相談してから                                             |
 | `outcome/`                     | 学習結果の比較表（8章）                                   | cod・game の結果あり                                    | 学習（EI）                                               |
 | `docs/server_setup.md`         | 計算サーバの手順書                                        | —                                                       | 相談してから                                             |
@@ -305,8 +319,9 @@ def train_one_epoch(model, data, opt, args, dev, rng):
   | `dropout` | 0.1 | dropout の割合 |
   | `in_norm` | False | True：入力を √128 倍する代わりに LayerNorm で大きさをそろえる（8.5.4 の 1） |
   | `conv` | False | True：前後1秒を混ぜる畳み込みを足す（8.5.4 の 5） |
+  | `alibi` | False | True：離れた秒ほど注意を弱める（ALiBi。重みは増えない。transformer.md 2.9 の A-2、2026-12-08） |
 
-- モダリティごとの設定は `systems/transformer_{visual,audio,text}.py` の `CFG` に書く（今はどれも `CFG = {}`＝本体と同じ）。本体の `BASE` は書き替えない
+- モダリティごとの設定は `systems/transformer_{visual,audio,text}.py` の `CFG` に書く（字幕は `{"in_norm": True, "dropout": 0.3}`、映像・音声は `CFG = {}`＝本体と同じ。8.6）。本体の `BASE` は書き替えない
 - `D_MODEL`（128。encode の出力の決まり）・`N_HEAD`・`D_FF`・`CLIP` はファイルの先頭の定数のまま
 - **GPU メモリが足りないとき**：まず `--batch_size` を下げる → それでも足りなければ、そのモダリティの `CFG` で `n_layers` を下げる（`D_MODEL` は128の決まりなので下げない）
 
@@ -338,6 +353,7 @@ def train_one_epoch(model, data, opt, args, dev, rng):
 
 - `--qos` は所属によって異なる → サーバ利用ガイド 2.2 を確認
 - **学習時間を比べるときは、全員同じパーティション（GPU）を使う**（本番は `a100_3g` にそろえる）
+  - **ただし完成版（FT 担当に渡すモデル）は a100_1g で学習する**（2026-12-09 の回答。3g が空かないため）。コマンドは `-p a100_1g --gres=gpu:1g.10gb:1 --qos=low`。学習時間は、余裕があればあとで 3g で数エポックだけ測る（transformer.md 2.6 の最後の 6）
 - 1つのモダリティ × 3シードが1ジョブ。3モダリティなら3ジョブ投入する
 - `train.sbatch` は `DATA`（既定 `data`）と `OUT`（既定 `runs`）で入出力先を変えられる（例：`--export=ALL,SYSTEM=transformer,MODALITY=visual,DATA=data_mosu,OUT=runs_mosu`）
 
@@ -405,11 +421,12 @@ main                      いつでも動く状態。直接 push しない
 | commit してよい範囲                   | 決定   | 全員                        | 2026-12-04 | 学習：`systems/`・`jobs/` の学習用 sbatch・`ja_holdout.txt`。共通部分・データ・結果・FT/評価統合/フロントエンドの部分は commit しない（4.3） |
 | 新しい分担                            | 決定   | 全員                        | 2026-11-26 | 学習（EI は Transformer）・ファインチューニング・フロントエンド・評価統合（1.2）                                |
 | ファインチューニングへの渡し方        | 決定   | 学習 / ファインチューニング | 2026-11-26 | `encode(X, M)` →（バッチ, 秒数, 128）、`head` = `nn.Linear(128, 1)` だけ（1.2）                 |
-| `ja_holdout.txt` の置き場所・作る人   | 一部決定 | （作る人は未確認）        | 2026-12-04 | 人手評価用に学習から外す動画のリスト（MoSu の video_id。MoSu の配布物ではなくチームが作る、9.18）。チームで同じものを使い、学習側が commit してよい。最終モデルはこれで外したデータで学習する。まだリポジトリにない |
+| `ja_holdout.txt` の置き場所・作る人   | 決定   | 学習（EI）                  | 2026-12-09 | 範囲は train の日本語の動画すべて（`find_ja_videos.py` の出力 `ja_game_videos.csv` の `split == train`）。学習側が作り、リポジトリのルートに置いて commit する。チームで同じものを使う（9.18、transformer.md 2.4） |
+| 最終モデルの学習データ                | 決定   | 学習 / ファインチューニング | 2026-12-09 | ゲーム全体（cluster 1）から `ja_holdout.txt` を外したもの（`data_game_nojp`）。cod で決めた設定のまま学習し直す（7.6） |
 | `gru.py` の encode / head 化          | 決定   | GRU 担当                    |        | `gru.py` は GRU 担当が直す（EI は Transformer だけ）。sigmoid を外すので学習し直しが必要。そのとき `systems/grusplit.py`（FT 側のテスト用）は消してよい。直し方の参考は 7.2 |
 | 特徴量の受け渡しの形・変換を動かす場所 | 検討中 | フロントエンド × 評価統合   |        | Python で先に変換しておく形になりそう                                                            |
 | 共有データの置き場所                  | 未確定 | 全員                        |        | `HF_HOME` と `--data_dir` のパス                                                                 |
-| 本番のパーティション                  | 仮     | 全員                        |        | README の例は `a100_3g`。全員そろえる                                                            |
+| 本番のパーティション                  | 決定   | 全員                        | 2026-12-09 | 完成版のモデルは2人とも **`a100_1g`**（3g が22時間以上空かないため。期限までにそろえるのが最優先）。学習時間は、余裕があれば 3g で同じ設定を数エポックだけ回して1エポックの時間を測る（重みは 1g のもの）。間に合わなければ「1g で測った値」と書く（1 の3回目の回答） |
 | 切り抜き区間CSVの置き場所・区間の長さ | 仮     | 評価・統合 / フロントエンド |        | `highlight_eval.py clips` の既定は30秒・上位3区間（重ならない）。置き場所は未定 |
 | `features/` `highlight/` の担当       | 未定   |                             |        |                                                                                                  |
 
@@ -454,11 +471,11 @@ main                      いつでも動く状態。直接 push しない
 
 詳しい手順は transformer.md の「2. これから行うこと」。ここでは全体の流れと状態だけを書く。
 
-1. **encode / head の形にする**（②）：**済**（2026-12-04、自分のリポジトリの fad250b）。サーバの GPU テストで動くことを確認（2026-12-05、パラメータ数 363777）。`ei_tools/check_transformer.py` は流したか未確認（7.2）
+1. **encode / head の形にする**（②）：**済**（2026-12-04、自分のリポジトリの fad250b）。サーバの GPU テストで動くことを確認（2026-12-05、パラメータ数 363777）。`ei_tools/check_transformer.py` も「すべて OK」（2026-12-08、ALiBi の確認 6 を含む。7.2）
 2. **モダリティごとにファイルを分ける**（③）：**済**（同上）。`systems/transformer_{visual,audio,text}.py`。字幕は `CFG = {"in_norm": True, "dropout": 0.3}`（手元、未commit。6）、映像・音声は `CFG = {}`（本体と同じ）
 3. **担当するモダリティを決める**：自分は**字幕**（暫定、2026-12-06）。GRU 担当との合意はまだ（5章）
-4. **人手評価用の動画を外してデータを作り直す**：`prepare_mosu.py` に `--exclude_list ja_holdout.txt --out data_nojp` を付ける（7.6）
-5. **改善前の基準**：試しは cod（`data_cod/`、8章と同じ動画）で行い、8章の結果を基準にする（transformer.md 2.5）。確認のため字幕の `CFG = {}` を学習し直し、ρ 0.367（8章 0.369）で比べてよいことを確かめた（2026-12-06）。`data_nojp` での学習は、`ja_holdout.txt` が届いてから、決めた `CFG` で行う（4）
+4. **`ja_holdout.txt` と本番のデータを作る**：`ja_holdout.txt` は学習側で作る（train の日本語の動画すべて、2026-12-09 に決定）。ゲーム全体（cluster 1）から外したデータ `data_game_nojp` を作る（7.6、transformer.md 2.4）。GPU を使わないので、試しと並行してよい
+5. **改善前の基準**：試しは cod（`data_cod/`、8章と同じ動画）で行い、8章の結果を基準にする（transformer.md 2.5）。確認のため字幕の `CFG = {}` を学習し直し、ρ 0.367（8章 0.369）で比べてよいことを確かめた（2026-12-06）。本番の学習は、`data_game_nojp` ができ、ALiBi の試しの結果で `CFG` が決まってから行う（4、transformer.md 2.6 の最後）
 6. **モダリティごとに改善する**（①、**字幕は済**（2026-12-08）、映像・音声はまだ）：8.5.4 の改善点を、そのモダリティのファイルの `CFG` で1回に1つずつ試す。試すごとに `OUT=` を分ける（transformer.md 2.6）。字幕の結果は 8.6
 
    | モダリティ | Transformer の今の ρ（cod / game） | 参考：GRU | 1回目に試す `CFG` | 2回目以降 |
@@ -470,7 +487,7 @@ main                      いつでも動く状態。直接 push しない
 7. **比べる**：`compare` の表（val 全体）と比較グラフ（7.3）で、改善前（`CFG = {}`）と改善後を比べる。結果は transformer.md 2.6 の「試した結果」の表に書く。GRU などほかのモデルの結果は、それぞれの担当から受け取って並べる
 8. **commit・push**：一番良かった `CFG` を各ファイルに残して push する。**`best.pt` を学習したときの `CFG` と、GitHub に入れる `CFG` を必ず一致させる**（FT 側は GitHub のファイルでモデルを作ってから `best.pt` を読むため）
 9. **渡す**：`git pull upstream main` → 使った `systems/` のファイルを push → ファインチューニング担当に、担当モダリティごとに次の4つを渡す（1.2、transformer.md 2.8）
-   - ②のフォルダの場所（例：`runs_nojp/transformer_text_text_seed1`。中の `best.pt` と `summary.json` をそのまま読んでもらう）
+   - ②のフォルダの場所（例：`runs_game_nojp/transformer_text_text_seed1`。中の `best.pt` と `summary.json` をそのまま読んでもらう）
    - システム名（`summary.json` に入っているもの。例：`transformer_text`）
    - そのときの `systems/` のコミットID
    - 確認用の ρ（3シードの平均と、選んだシードの値）
@@ -478,7 +495,7 @@ main                      いつでも動く状態。直接 push しない
 **決まったこと・残っていること**
 
 - 「モダリティごとの特化」は、学習の2人でモデルごとの担当モダリティを決める形（5章、2026-12-04）。担当の割り振りはまだ。決まったら 6 の表は担当のモダリティだけにする
-- `ja_holdout.txt` はまだリポジトリにない。チームで同じものを使い、学習側が commit してよいことになった（9.18）。作る人は確認する
+- `ja_holdout.txt` は学習側で作ることになった（2026-12-09）。範囲は train の日本語の動画すべて。チームで同じものを使い、学習側が commit する（9.18）
 - `--exclude_list` は `train.py` ではなく `tools/prepare_mosu.py` のオプション（回答の「--excludelist」はこれのこと）
 
 ### 7.2 encode / head の形にする
@@ -504,7 +521,7 @@ def forward(self, X, M):
 - 8.5.4 の改善（入力の大きさをそろえるなど）は `encode` の中で行い、モダリティごとのファイルの `CFG` で切り替える。`head` は変えない
 - 8.5.4 の 4（出力を sigmoid で0〜1にする）は、決まりで `head` の後ろに関数を入れないので**使わない**
 
-**確かめ方**（まだ）：サーバの `~/pj-5` で `python ei_tools/check_transformer.py` を1回流し、最後に「すべて OK」と出ればよい（GPU はいらない）。個人用のスクリプトで、チームのリポジトリには入れない。確かめる内容と使い方は transformer.md 1.4
+**確かめ方**（2026-12-08 に「すべて OK」）：サーバの `~/pj-5` で `python ei_tools/check_transformer.py` を1回流し、最後に「すべて OK」と出ればよい（GPU はいらない）。個人用のスクリプトで、チームのリポジトリには入れない。確かめる内容と使い方は transformer.md 1.4
 
 1. 変更前（cfdc6ab）と同じ重みで出力が一致する
 2. `encode` の出力が（バッチ, 秒数, 128）、`head` が `Linear(128, 1)`
@@ -692,18 +709,16 @@ python tools/prepare_mosu.py --modality text   --n_train 200 --n_val 50 --remote
 - `data_mosu/` に train 200本・val 50本ができる（test は使わない。正解は仮の `gt_score`）
 - チームの結果と比べるなら、学習した人と同じ値にする（8章の比較は cod：val 142本、game：val 1,045本）
 - README.md・`docs/server_setup.md` には visual の例しか書いていない（動作確認用の最小の手順のため）。本番には3つとも必要
-- **学習し直すときは、人手評価用の動画を外す**（1.2「渡し方の決まり」）。3モダリティとも同じ `--exclude_list` を付ける
+- **最終モデルの学習データ**（2026-12-09 に決定）：**ゲーム全体（cluster 1）から `ja_holdout.txt` を外したもの**（`data_game_nojp`）。使うモダリティごとに、同じ値で作る
 
   ```bash
-  for m in visual audio text; do
-    python tools/prepare_mosu.py --modality $m --n_train 200 --n_val 50 --remote \
-      --exclude_list ja_holdout.txt --out data_nojp
-  done
+  python tools/prepare_mosu.py --cluster 1 --n_train 0 --n_val 0 --modality text --exclude_list ja_holdout.txt --remote --out data_game_nojp
   ```
 
-  - 「`ja_holdout.txt` の N本は使わない」と表示されれば外れている
-  - 前のデータと混ざらないように、別のフォルダ（`data_nojp/`）に作る。学習のときは `DATA=data_nojp,OUT=runs_nojp`（7.8）
-  - `--n_train` などは、8章（cod / game）と同じ値にそろえる（上は例）
+  - `ja_holdout.txt` の作り方は transformer.md 2.4（`find_ja_videos.py` → `ei_tools/make_ja_holdout.py`）
+  - 「`ja_holdout.txt` の N本は使わない」と表示されれば外れている。先に `--count_only` を付けると本数だけ見られる
+  - 前のデータと混ざらないように、別のフォルダ（`data_game_nojp/`）に作る。学習のときは `DATA=data_game_nojp,OUT=runs_game_nojp`（7.8）
+  - 映像・音声も使うなら `--modality` を変えて同じ値で作る（同じ `data_game_nojp/` に足される）
 
 **確かめる**
 
@@ -790,19 +805,19 @@ ls runs_mosu                                          # 全部終われば 27 �
 - **1人が同時に入れておけるジョブは8個まで**（`QOSMaxSubmitJobPerUserLimit`）。9つ目（ループの最後の transformer × text）は失敗するので、`squeue` が8行より少なくなってから、それだけを投入する：
   `sbatch -J train_transformer_text -p a100_3g --gres=gpu:3g.40gb:1 --export=ALL,SYSTEM=transformer,MODALITY=text,DATA=data_mosu,OUT=runs_mosu jobs/train.sbatch`
 - 1つのシステムだけやり直すときは、`for s in transformer; do` のように1つだけにする
-- **ファインチューニングに渡す Transformer の学習**（`ja_holdout.txt` を外したデータ、モダリティ別ファイル）は、システム名がモダリティごとに違うので次のように投入する（3ジョブ）
+- **ファインチューニングに渡す Transformer の学習**（`data_game_nojp`、モダリティ別ファイル）は、システム名がモダリティごとに違うので次のように投入する（字幕だけなら `text` の1つ）
 
   ```bash
-  for m in visual audio text; do
-    sbatch -J train_transformer_${m} -p a100_3g --gres=gpu:3g.40gb:1 \
-      --export=ALL,SYSTEM=transformer_${m},MODALITY=${m},DATA=data_nojp,OUT=runs_nojp jobs/train.sbatch
-  done
+  sbatch -J final_text_game -p a100_1g --gres=gpu:1g.10gb:1 --qos=low --export=ALL,SYSTEM=transformer_text,MODALITY=text,DATA=data_game_nojp,OUT=runs_game_nojp jobs/train.sbatch
   ```
 
-  - 結果は `runs_nojp/transformer_{m}_{m}_seed{0,1,2}/`（モダリティが2回並ぶが、見た目だけの問題）
+  - 完成版は **a100_1g** で学習する（2026-12-09 の回答。1 の3回目）
+
+  - 結果は `runs_game_nojp/transformer_{m}_{m}_seed{0,1,2}/`（モダリティが2回並ぶが、見た目だけの問題）
+  - `train.sbatch` はシードごとに `systems/transformer_{m}.py` を読み直す。試しのジョブが残っている間に `CFG` を書き替えると、試しの残りのシードも変わるので、試しが終わってから書き替える
   - ①の改善を試すときは、試すごとに `OUT=runs_try_<名前>` のように分ける（transformer.md 2.6）
 - 学習率・エポック・シードは、`train.sbatch` と `train.py` の既定値がチームのルール（1.4）どおり。`--lr` や `--max_epochs` は付けない
-- 学習時間を比べるので、パーティションは全員 `a100_3g` にそろえる
+- 学習時間を比べるので、パーティションは全員 `a100_3g` にそろえる（**完成版は例外で `a100_1g`**。2026-12-09 の回答。学習時間は余裕があれば 3g で数エポック測る）
 - `--qos` は所属で違う（サーバ利用ガイド 2.2）。投入でエラーが出たら `-p a100_3g` の後ろに `--qos=low` を足す
 - 同じ `OUT=` で同じシステム・モダリティをもう一度学習すると上書きされる。前の結果を残すなら `OUT=runs_mosu_v2` のように分ける（9.13）
 - 正式なデータ（`data/`）ができたら、`DATA=` と `OUT=` を外す（既定の `data/`・`runs/` になる）
@@ -1163,7 +1178,7 @@ return torch.sigmoid(self.head(self.norm(h)).squeeze(-1))   # GRU と同じ
 #### 8.5.5 試し方
 
 - **1回に1つだけ変える**。同時に変えると、何が効いたのかわからなくなる。変えるのはそのモダリティのファイルの `CFG` だけ。
-- 試しは cod（`data_cod/`）で行い、8章の結果と、同じ条件で学習し直した基準と比べる（7.1 の 5、transformer.md 2.5）。`data_nojp` は、決めた `CFG` で最後に学習し直すときに使う。
+- 試しは cod（`data_cod/`）で行い、8章の結果と、同じ条件で学習し直した基準と比べる（7.1 の 5、transformer.md 2.5）。本番のデータ（ゲーム全体から `ja_holdout.txt` を外した `data_game_nojp`）は、決めた `CFG` で最後に学習し直すときに使う。
 - 比べるのは3シードの平均。同じ設定・同じシードでも GPU の計算で ±0.02 くらい動くため、差がシードによる差より大きいときだけ改善とみなす。
 - 試すごとに `OUT=` を分け、シード0の結果を先に見る。良くなったら3シードで確かめる。
 - 比べるもの：`highlight_eval.py compare` の Spearman ρ、シード間のばらつき、best_epoch。比べ方のコマンドは transformer.md 2.6。
@@ -1183,6 +1198,7 @@ return torch.sigmoid(self.head(self.norm(h)).squeeze(-1))   # GRU と同じ
 | 3 | False | True | **0.3** | 2 | 2の `dropout` を 0.1 → 0.3（8.5.4 の 3） | 364,033 |
 | 4 | False | True | **0.5** | 2 | 3の `dropout` を 0.3 → 0.5 | 364,033 |
 | 5 | False | True | 0.3 | **3** | 3の `n_layers` を 2 → 3 | 496,513 |
+| 6 | False | True | 0.3 | 2 | 3に `alibi`（相対位置、transformer.md 2.9 の A-2）を足した。a100_1g で学習 | 364,033 |
 
 **学習結果**
 
@@ -1194,15 +1210,17 @@ return torch.sigmoid(self.head(self.norm(h)).squeeze(-1))   # GRU と同じ
 | 3 | 0.394 / 0.388 / 0.387 | **0.390** | **+0.022** | **0.007** | 0.192 | **0.371** | **上がった。採用** |
 | 4 | 0.388 / 0.379 / 0.395 | **0.387** | +0.020 | 0.015 | **0.186** | 0.371 | 3から変化なし（−0.002） |
 | 5 | 0.391 / 0.396 / 0.389 | **0.392** | +0.024 | 0.007 | 0.198 | 0.370 | 3から変化なし（+0.002） |
+| 6 | 0.378 / 0.391 / 0.394 | **0.388** | +0.021 | 0.016 | **0.183** | 0.371 | 3から変化なし（−0.002）。本番は ALiBi なし |
 
 - 平均の差が、基準のシードによる差（0.019）より小さいときは「変化なし」とした
-- **数値が変わらなかった変更**：`in_norm` だけ（2、基準から +0.006）、`dropout` 0.3 → 0.5（4、3から −0.002）、`n_layers` 2 → 3（5、3から +0.002）
+- **数値が変わらなかった変更**：`in_norm` だけ（2、基準から +0.006）、`dropout` 0.3 → 0.5（4、3から −0.002）、`n_layers` 2 → 3（5、3から +0.002）、`alibi`（6、3から −0.002）
+- **本番の `CFG` は3の `{"in_norm": True, "dropout": 0.3}` に決定**（2026-12-09）
 
 **わかったこと**
 
 - 8.5.4 で「いちばん怪しい」とした **1（入力の大きさ）は当たっていた**。ただし単独では学習が不安定で、**3（dropout 0.3）と組み合わせて初めて安定して効いた**。採用した設定は、3シードとも基準のどのシードより高い
 - 5（前後1秒を混ぜる畳み込み）は、字幕では効かなかった
-- dropout をさらに強めても、層を増やしても変わらない。**`CFG` で変えられるものでは約 0.39 で頭打ち**。GRU（0.424）との差 0.034 は残る。この先の候補（相対位置（ALiBi）、GRU との組み合わせ、字幕のない秒の扱い。どれも `encode` の中だけの変更で、損失は MSE のまま）は transformer.md 2.9
+- dropout をさらに強めても、層を増やしても変わらない。**`CFG` で変えられるものでは約 0.39 で頭打ち**。GRU（0.424）との差 0.034 は残る。相対位置（ALiBi、6）も変わらなかった。この先の候補（GRU との組み合わせ、字幕のない秒の扱い。どれも `encode` の中だけの変更で、損失は MSE のまま）は transformer.md 2.9
 - 映像・音声はまだ試していない。字幕で効いたのはモダリティによらない直し方で、基準も低い（0.139 / 0.121）ので、同じ設定から試すのがよい
 
 ---
@@ -1475,10 +1493,10 @@ squeue -u "$USER"                    # 今動いている自分のジョブ
 - 作り方の流れ：
   1. `tools/find_ja_videos.py` で、MoSu のゲームの動画から日本語の動画を探す（→ `ja_game_videos.csv`）
   2. `tools/make_questions.py` で、人手評価の問題（`questions_{set_id}.json`）を作る
-  3. 問題に使った動画の video_id を1行に1つ書いたものが `ja_holdout.txt`
+  3. ~~問題に使った動画の video_id を1行に1つ書いたものが `ja_holdout.txt`~~ → 2026-12-09 の回答で、**train の日本語の動画すべて**（`ja_game_videos.csv` の `split == train`）に決まった。問題に使った動画もこれに含まれる
 - `make_questions.py` は、MoSu で **train** に入っている動画を `"split": "holdout"` と書き換えている。つまり、もともと学習用（train）の動画を、人手評価のために**学習から外して取っておく**、という意味。
 - そのため「学習用の動画が入っている」のは正しい。ただしファイルは MoSu に入っておらず、チーム（人手評価・ファインチューニングの担当）が作る。まだリポジトリにはない。
-- 2026-12-04 の回答で、チームで同じものを使うために**学習側が commit してよい**ことになった。最終的に FT 担当に渡すモデルは、これで外したデータで学習したもの（作る人は確認する。5章）。
+- 2026-12-04 の回答で、チームで同じものを使うために**学習側が commit してよい**ことになった。2026-12-09 の回答で、**学習側が作る**ことも決まった（作り方は transformer.md 2.4）。最終的に FT 担当に渡すモデルは、ゲーム全体からこれで外したデータで学習したもの。
 - 外し方：`prepare_mosu.py --exclude_list ja_holdout.txt`（7.6）。外さないと、人手評価に使う動画をモデルが学習してしまい、人手評価が公平でなくなる。
 
 ---
@@ -1511,4 +1529,7 @@ squeue -u "$USER"                    # 今動いている自分のジョブ
 | 2026-11-19 | チーム     | tkg-tus main（3fc8848） | `tools/genre_candidates.py`・`tools/make_questions.py`・`tools/analyze_modalities.py`（新規）、`tools/prepare_mosu.py` | 人手評価のジャンル候補、人手評価の問題ファイル（questions_*.json）、モダリティごとの分析を追加。`prepare_mosu.py` に `--exclude_list`（人手評価用の動画を学習に使わない）を追加 | `git pull`（今までの `prepare_mosu.py` の使い方は変わらない） |
 | 2026-11-19 | チーム     | tkg-tus main（21b2229） | `human_eval.html`（新規） | 人手評価の回答ページ（問題ファイルを読み込み、3つの候補に順位を付け、CSV で保存） | `git pull` |
 | 2026-12-04 | 学習（EI） | main（fad250b、チームには未push） | `systems/transformer.py`、`systems/transformer_visual.py`・`transformer_audio.py`・`transformer_text.py`（新規） | Transformer を `encode`（→（バッチ, 秒数, 128））と `head`（`Linear(128, 1)`）に分けた。設定を `BASE` にまとめ、モダリティごとのファイルの `CFG` で `n_layers`・`dropout`・`in_norm`・`conv` を切り替えられるようにした。ファイルと違う `--modality` だと止まる | なし（`SYSTEM=transformer` は今までと同じモデル・同じ出力）。モダリティ別に学習するときは `SYSTEM=transformer_{m},MODALITY={m}` |
-| 2026-12-08 | 学習（EI） | 手元（未commit） | `systems/transformer_text.py` | 字幕の `CFG` を `{"in_norm": True, "dropout": 0.3}` にした（cod で ρ 0.367 → 0.390。8.6） | なし。`transformer_text` で学習した `best.pt` は、この `CFG` のファイルでないと読めない |
+| 2026-12-08 | 学習（EI） | main（1fc9f1f） | `systems/transformer_text.py` | 字幕の `CFG` を `{"in_norm": True, "dropout": 0.3}` にした（cod で ρ 0.367 → 0.390。8.6） | なし。`transformer_text` で学習した `best.pt` は、この `CFG` のファイルでないと読めない |
+| 2026-12-08 | 学習（EI） | 手元（未commit） | `systems/transformer.py`、`ei_tools/check_transformer.py` | `BASE` に `alibi`（既定 False）を追加。True で、離れた秒ほど注意を弱める（ALiBi、重みは増えない）。確認ツールに 6 を追加 | なし（既定の False なら今までと同じモデル・同じ出力。`best.pt` もそのまま読める） |
+| 2026-12-09 | 学習（EI） | 手元（未commit） | `ei_tools/make_ja_holdout.py`（新規、個人用） | `ja_game_videos.csv`（`find_ja_videos.py` の出力）から `ja_holdout.txt`（train の日本語の動画すべて）を作り、人手評価の問題（`questions_tune_r*.json`・`questions_eval.json`）の動画のうち元が train のものが全部入っているかを確かめる。足りなければ止まる | なし（個人用。作った `ja_holdout.txt` は commit してチームで使う） |
+| 2026-12-09 | 学習（EI） | 手元（未commit） | `ei_tools/prepare_mosu_resume.py`（新規、個人用） | `tools/prepare_mosu.py` を途中から再開できるようにしたもの。できている動画は飛ばし、Hugging Face の一時的なエラー（502 など）は待って読み直す。動画の選び方・出力は同じ。`tools/prepare_mosu.py` は書き替えていない | なし（個人用。止まったときは同じ引数でこちらを打つ） |

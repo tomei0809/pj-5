@@ -11,6 +11,7 @@ ei_tools/check_transformer.py ― systems/transformer.py の②③の変更を�
   3. パラメータ数が 363777（入力768次元）
   4. transformer_text を --modality visual で学習しようとすると止まる
   5. in_norm・conv を入れても動き、知らない設定は止まる
+  6. alibi（A-2）：重みの数が同じ・係数0なら今のモデルと同じ出力・詰め物の影響を受けない・係数ありで出力が変わる
 """
 import os
 import subprocess
@@ -77,5 +78,38 @@ try:
     raise AssertionError("止まらなかった")
 except ValueError as e:
     print("5. OK 設定を変えても動く / 知らない設定で止まった:", e)
+
+# 6. ALiBi（A-2）
+m_ali = new.HighlightTransformer(D, {"alibi": True}).eval()
+m_ali.load_state_dict(m_new.state_dict(), strict=True)  # 重みの名前と数が同じ（今までの best.pt も読める）
+assert sum(p.numel() for p in m_ali.parameters()) == 363777
+with torch.no_grad():
+    p_ali = m_ali(X, M)
+    assert torch.isfinite(p_ali[M]).all(), "NaN か inf が出た"
+    # 係数を0にすると、ALiBi なし（今のモデル）と同じ出力になる → 詰め物の外し方が正しい
+    real = new.alibi_slopes
+    new.alibi_slopes = lambda n: [0.0] * n
+    p_zero = m_ali(X, M)
+    new.alibi_slopes = real
+    assert torch.allclose(p_zero[M], p_new[M], atol=1e-5), (p_zero - p_new)[M].abs().max()
+    # 詰め物の秒の入力を変えても、本物の秒の出力は変わらない
+    X2 = X.clone()
+    X2[~M] = torch.randn(int((~M).sum()), D) * 10
+    assert torch.allclose(m_ali(X2, M)[M], p_ali[M], atol=1e-5)
+    # 係数ありだと出力が変わる（ALiBi が効いている）
+    diff = (p_ali - p_new)[M].abs().max().item()
+    assert diff > 1e-4, diff
+    assert torch.backends.mha.get_fastpath_enabled(), "高速経路の設定が元に戻っていない"
+# 学習時（train）と評価時（eval）で同じ出力になる（dropout 0 にして比べる）
+m_d0 = new.HighlightTransformer(D, {"alibi": True, "dropout": 0.0})
+m_d0.load_state_dict(m_new.state_dict(), strict=True)
+p_train = m_d0.train()(X, M).detach()
+with torch.no_grad():
+    p_eval = m_d0.eval()(X, M)
+assert torch.allclose(p_train[M], p_eval[M], atol=1e-5), (p_train - p_eval)[M].abs().max()
+m_best = new.HighlightTransformer(D, {"in_norm": True, "dropout": 0.3, "alibi": True}).eval()
+with torch.no_grad():
+    assert m_best.encode(X, M).shape == (B, T, 128)
+print("6. OK ALiBi：重みの数は同じ / NaN なし / 係数0で今のモデルと一致 / 詰め物の影響なし / 係数ありで出力が変わる（差 %.3f）/ 学習時と評価時で同じ出力" % diff)
 
 print("すべて OK")

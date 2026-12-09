@@ -7,5 +7,5 @@ systems/transformer_text.py ― 字幕用の Transformer（本体は systems/tra
 """
 from systems.transformer import make
 
-CFG = {"in_norm": True, "dropout": 0.3}  # ①で決めた設定（cod で ρ 0.390、基準 {} は 0.367）。dropout 0.5・n_layers 3 は変わらず
+CFG = {"in_norm": True, "dropout": 0.3}  # cod で ρ 0.390（基準 {} は 0.367）。alibi を足しても 0.388 で変わらず
 build_model, train_one_epoch = make(CFG, modality="text")

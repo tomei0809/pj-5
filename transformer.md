@@ -18,6 +18,16 @@
 | **完成版（FT に渡すもの）** | **学習済み**（2026-12-09）。`runs_game_nojp/transformer_text_text_seed{0,1,2}`、`CFG = {"in_norm": True, "dropout": 0.3}`、`data_game_nojp`（train 9,056本・val 1,157本）、a100_1g。ρ 平均 **0.329**（シード 0.334 / 0.344 / 0.309）。渡すのは**シード1（0.344）**。8章の game（0.307）より上、GRU の game（0.361）には届かない。本家への push と FT への報告はまだ（2.7・2.8） |
 
 - **担当**：字幕（暫定）。GRU 担当との合意はまだ（2.3）
+- **映像・音声は、今は学習しない**（2026-12-09 に決定）：字幕の上がり幅から見て、改善しても GRU を超える見込みがないため
+  | モダリティ | Transformer（8章、cod / game） | GRU（8章、cod / game） | GRU との差（game） |
+  | ---------- | ------------------------------ | ---------------------- | ------------------ |
+  | 字幕 | 0.369 / 0.307 → 改善後 0.390 / 0.329 | 0.424 / 0.361 | 0.032（改善後） |
+  | 映像 | 0.139 / 0.176 | 0.406 / 0.383 | 0.207 |
+  | 音声 | 0.121 / 0.217 | 0.392 / 0.360 | 0.143 |
+  - 字幕の改善は、cod でも game でも +0.022。何通りも試して、これ以上は伸びなかった（ALiBi・crop・center も効かず）
+  - 映像・音声の GRU との差は、その 6〜9 倍。同じ直し方で字幕の何倍も伸びたとしても届かない
+  - 学習するにはデータ作り（映像・音声の特徴量の取得）から必要で、時間がかかる。期限があるので、字幕の完成版を渡すことを優先する
+  - `transformer_visual.py`・`transformer_audio.py` は `CFG = {}`（本体と同じ）のまま本家に入れる。あとで試すときは、`CFG` に `{"in_norm": True, "dropout": 0.3}` を書き、`DATA=data_game_nojp` を `--modality visual`／`audio` でも作ってから学習する
 - **完成版のあとに試した改善（2026-12-09）**：どれも完成版を超えず、`CFG` は完成版のまま。ここで改善は区切る
   | 案 | データ | ρ 平均 | 完成版との差 | 結果 |
   | -- | ------ | ------ | ------------ | ---- |
@@ -608,6 +618,22 @@ git commit -m "Transformer をモダリティ別の設定に（字幕の CFG を
 git push upstream to-upstream:main               # 本家に push する権限があるとき。ないときはフォークに push して PR
 git switch main
 ```
+
+**プルリクエスト（PR）で出すとき**（本家に直接 push しない場合。2026-12-09 時点で本家との差はこの5ファイルだけ）
+
+```bash
+git fetch upstream
+git switch -c to-upstream upstream/main
+git restore --source=main systems/transformer.py systems/transformer_visual.py systems/transformer_audio.py systems/transformer_text.py ja_holdout.txt
+git status --short                                # この5つだけが出ればよい
+git add systems/transformer.py systems/transformer_visual.py systems/transformer_audio.py systems/transformer_text.py ja_holdout.txt
+git commit -m "Transformer をモダリティ別の設定に（字幕の CFG を決定）、ja_holdout.txt を追加"
+git push origin to-upstream                       # 自分のフォークに作業用ブランチを出す
+git switch main
+```
+
+- そのあと GitHub の自分のフォーク（tomei0809/pj-5）を開くと「Compare & pull request」が出るので押す。行き先が `tkg-tus/pj-5` の `main`、元が `tomei0809/pj-5` の `to-upstream` になっていることを確かめて作る
+- FT 担当に伝えるコミットIDは、本家に取り込まれたあとのもの（`git fetch upstream` → `git log --oneline -1 upstream/main -- systems/`）。取り込み方（merge / squash）でIDが変わることがあるので、PR の時点のIDではなく取り込まれたあとのIDを伝える
 
 **commit してよいもの（学習システム）**
 
